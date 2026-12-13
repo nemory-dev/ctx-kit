@@ -435,7 +435,7 @@ def context_lock():
 
 
 try:
-    if os.environ["CTX_STORAGE_MODE"] == "--read-only":
+    if os.environ["CTX_STORAGE_MODE"] in ("--read-only", "--manual-lock"):
         exec(compile(sys.stdin.read(), "<ctx storage>", "exec"), globals())
     else:
         with context_lock():
@@ -616,6 +616,7 @@ cmd_help() {
   printf "  %-20s %s\n" "timeline"       "Show recorded work-log entries by commit/work unit"
   printf "  %-20s %s\n" "view"           "Generate an offline HTML context snapshot (--open to browse)"
   printf "  %-20s %s\n" "search"         "Search documents and work logs (--query TEXT)"
+  printf "  %-20s %s\n" "plan record"    "Record the current plan fingerprint and Git HEAD"
   printf "  %-20s %s\n" "handoff"        "Quote grounded handoff sections and selected records"
   printf "  %-20s %s\n" "doctor"         "Diagnose handoff section gaps without changing documents (--json)"
   printf "  %-20s %s\n" "backfill"       "Backfill past Git commits into context work-log"
@@ -637,7 +638,8 @@ cmd_help() {
   echo "  <context>/archive/           — [Cold] Archived completed tasks and past logs"
   echo ""
   echo -e "${BOLD}Quick start:${NC}"
-  echo "  bash ctx.sh init            # First time setup"
+  echo "  bash ctx.sh init [--no-agent-links] [--hook|--no-hook] [--backfill|--no-backfill]"
+  echo "                             # Keep existing agent entry points with --no-agent-links"
   echo "  bash ctx.sh status          # Check current state"
   echo "  bash ctx.sh sync            # After config changes"
   echo "  bash ctx.sh enable Cursor   # Enable Cursor"
@@ -655,17 +657,25 @@ cmd_help() {
 cmd_init() {
   local AUTO_BACKFILL=""
   local AUTO_HOOK=""
+  local SYNC_LINKS=true
   while [ $# -gt 0 ]; do
     case "$1" in
       --backfill)    AUTO_BACKFILL="true"; shift ;;
       --no-backfill) AUTO_BACKFILL="false"; shift ;;
       --hook)        AUTO_HOOK="true"; shift ;;
       --no-hook)     AUTO_HOOK="false"; shift ;;
+      --no-agent-links) SYNC_LINKS=false; shift ;;
       *) echo "Unknown option: $1" >&2; return 1 ;;
     esac
   done
 
   require_python
+  if [ "$AUTO_HOOK" = true ]; then
+    if [ -f "$CONFIG" ]; then
+      resolve_context_dir
+    fi
+    _resolve_hook_dir preflight >/dev/null || return $?
+  fi
   echo -e "${BOLD}[ctx init] Initializing context structure${NC}"
   echo ""
 
@@ -744,6 +754,8 @@ EOF
 > Last Updated: YYYY-MM-DD
 > Status: In progress
 
+<!-- Update Last Updated when you edit the plan. Run bash ctx.sh plan record to record its Git HEAD. -->
+
 <!-- Fill the five handoff sections with actual project facts. Guidance comments
 are not recorded content. Run bash ctx.sh doctor to locate missing sections.
 If something is unknown or not run, say so explicitly; do not assume success. -->
@@ -802,7 +814,11 @@ EOF
   echo ""
 
   # 3) Create symlinks
-  cmd_sync
+  if [ "$SYNC_LINKS" = true ]; then
+    cmd_sync init
+  else
+    echo "  Skipped agent rule sync (--no-agent-links)."
+  fi
 
   # 4) Post-init guidance
   local context_label="${CONTEXT_DIR#$PROJECT_ROOT/}"
@@ -818,7 +834,7 @@ EOF
   echo "  When resuming prior work: bash ${SCRIPT_PATH#$PROJECT_ROOT/} handoff --limit 0"
 
   # 5) Git Hook & Backfill setup
-  if [ -d "$PROJECT_ROOT/.git" ]; then
+  if [ -e "$PROJECT_ROOT/.git" ] || [ "$AUTO_HOOK" = true ]; then
     echo ""
     echo -e "${BOLD}[ctx init] Git Integration${NC}"
     local commit_count
@@ -832,8 +848,8 @@ EOF
       else
         echo -e "  🔍 Existing Git history detected (${CYAN}${commit_count} commit(s)${NC})."
         local bf_ans="n"
-        if [ -t 0 ] || [ -e /dev/tty ]; then
-          read -r -p "  Would you like to backfill past commits into timeline.jsonl? [y/N]: " bf_ans </dev/tty 2>/dev/null || bf_ans="n"
+        if [ -t 0 ] && [ -t 1 ]; then
+          read -r -p "  Would you like to backfill past commits into timeline.jsonl? [y/N]: " bf_ans || bf_ans="n"
         fi
         if [[ "$bf_ans" =~ ^[Yy]$ ]]; then
           do_backfill="true"
@@ -845,22 +861,15 @@ EOF
       fi
     fi
 
-    local do_hook="true"
-    if [ "$AUTO_HOOK" = "true" ]; then
-      do_hook="true"
-    elif [ "$AUTO_HOOK" = "false" ]; then
-      do_hook="false"
-    else
-      local hk_ans="y"
-      if [ -t 0 ] || [ -e /dev/tty ]; then
-        read -r -p "  Install Git logging hooks to auto-sync ${context_label}? [Y/n]: " hk_ans </dev/tty 2>/dev/null || hk_ans="y"
-      fi
-      if [[ "$hk_ans" =~ ^[Nn]$ ]]; then
-        do_hook="false"
+    if [ -z "$AUTO_HOOK" ] && [ -t 0 ] && [ -t 1 ]; then
+      local hk_ans
+      if read -r -p "  Install Git logging hooks to auto-sync ${context_label}? [y/N]: " hk_ans &&
+         [[ "$hk_ans" =~ ^[Yy]$ ]]; then
+        AUTO_HOOK=true
       fi
     fi
 
-    if [ "$do_hook" = "true" ]; then
+    if [ "$AUTO_HOOK" = true ]; then
       _hook_install
     fi
   fi
@@ -968,7 +977,7 @@ cmd_sync() {
     return 1
   fi
 
-  # Detect every enabled target conflict before changing links or metadata.
+  # Detect every enabled target conflict before changing links.
   if ! ctx_python - "$(py_path "$CONFIG")" "$(py_path "$PROJECT_ROOT")" "$(py_path "$SOURCE_PATH")" <<'PY'
 import json
 import os
@@ -1001,54 +1010,10 @@ for path, reason in conflicts:
 sys.exit(1 if conflicts else 0)
 PY
   then
-    return 1
-  fi
-
-  # Auto-update Last Updated in MASTER_PLAN.md
-  MASTER_PLAN="$CONTEXT_DIR/MASTER_PLAN.md"
-  if [ -f "$MASTER_PLAN" ] || [ -L "$MASTER_PLAN" ]; then
-    TODAY=$(date +%Y-%m-%d)
-    if ! ctx_python - "$(py_path "$MASTER_PLAN")" "$TODAY" <<'PY'
-import os
-import re
-import stat
-import sys
-import tempfile
-
-descriptor = None
-temporary = None
-try:
-    path, today = sys.argv[1:]
-    existing = os.lstat(path)
-    if not stat.S_ISREG(existing.st_mode):
-        raise ValueError(f"Refusing to replace non-regular master plan: {path}")
-    with open(path, "rb") as stream:
-        content = stream.read()
-    updated = re.sub(br"^> Last Updated: [^\n]*",
-                     b"> Last Updated: " + today.encode("ascii"), content, flags=re.MULTILINE)
-    directory = os.path.dirname(os.path.abspath(path))
-    descriptor, temporary = tempfile.mkstemp(prefix=".ctx-write-", dir=directory)
-    with os.fdopen(descriptor, "wb") as stream:
-        descriptor = None
-        stream.write(updated)
-        stream.flush()
-        os.chmod(temporary, stat.S_IMODE(existing.st_mode))
-        os.fsync(stream.fileno())
-    os.replace(temporary, path)
-    temporary = None
-except (OSError, ValueError) as error:
-    print(f"Error: {error}", file=sys.stderr)
-    sys.exit(1)
-finally:
-    if descriptor is not None:
-        os.close(descriptor)
-    if temporary is not None:
-        os.unlink(temporary)
-PY
-    then
-      return 1
+    if [ "${1:-}" = init ]; then
+      echo "To initialize context without changing agent entry points, rerun init with --no-agent-links." >&2
     fi
-    echo -e "  ${GREEN}✓${NC} MASTER_PLAN.md Last Updated → $TODAY"
+    return 1
   fi
 
   # Collect enabled paths first so disabled rows that share a path
@@ -1950,17 +1915,184 @@ PYEOF
 }
 
 # ── hook ───────────────────────────────────────────────
+_resolve_hook_dir() {
+  require_python
+  ctx_python - "$1" "$(py_path "$PROJECT_ROOT")" "$(py_path "$CONTEXT_DIR")" <<'PYEOF'
+import os
+import stat
+import subprocess
+import sys
+
+mode, root, context = sys.argv[1:]
+root = os.path.realpath(root)
+
+def git(*args, allowed=()):
+    result = subprocess.run(["git", "-C", root, *args], stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, timeout=5)
+    if result.returncode and result.returncode not in allowed:
+        detail = result.stderr.decode("utf-8", errors="replace").strip()
+        raise ValueError("Git {} failed: {}".format(args[0], detail or result.returncode))
+    return result
+
+def path(result):
+    value = os.fsdecode(result.stdout)
+    if value.endswith("\n"):
+        value = value[:-1]
+    if not value or "\n" in value or "\r" in value:
+        raise ValueError("Git hook and checkout paths must be nonempty and contain no line breaks.")
+    return os.path.join(root, value)
+
+def same_path(left, right):
+    if os.path.normcase(left) == os.path.normcase(right):
+        return True
+    try:
+        return os.path.samefile(left, right)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
+def inside(parent, child):
+    while not same_path(parent, child):
+        ancestor = os.path.dirname(child)
+        if ancestor == child:
+            return False
+        child = ancestor
+    return True
+
+def tracked_hook_directory(directory):
+    # Check indexed directory prefixes by identity. The index can retain a
+    # different spelling after a case-only rename on a case-insensitive volume.
+    path = directory
+    depth = 0
+    while not same_path(path, root):
+        depth += 1
+        ancestor = os.path.dirname(path)
+        if ancestor == path:
+            raise ValueError(f"Hook directory changed during validation: {directory}")
+        path = ancestor
+    seen = set()
+    for entry in git("ls-files", "-z").stdout.split(b"\0"):
+        parts = os.fsdecode(entry).split("/", depth)
+        prefix = tuple(parts[:depth])
+        if entry and len(parts) >= depth and prefix not in seen:
+            seen.add(prefix)
+            if same_path(directory, os.path.join(root, *prefix)):
+                return True
+    return False
+
+def has_inactive_wrapper(directory):
+    for name in ("pre-commit", "post-commit"):
+        hook = os.path.join(directory, name)
+        if os.path.lexists(hook + ".ctx-kit-original"):
+            return True
+        if os.path.isfile(hook) and not os.path.islink(hook):
+            try:
+                flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+                with os.fdopen(os.open(hook, flags), "rb") as stream:
+                    info = os.fstat(stream.fileno())
+                    if not stat.S_ISREG(info.st_mode):
+                        continue
+                    if b"# --- BEGIN CTX-KIT" in stream.read(16384):
+                        return True
+                    # The previous inline hook was appended to the user's script.
+                    if info.st_size > 16384:
+                        stream.seek(max(0, info.st_size - 4096))
+                        if b"# --- BEGIN CTX-KIT" in stream.read(4096):
+                            return True
+            except OSError:
+                continue
+    return False
+
+def shared_config_points_to(hook_dir):
+    for scope in ("--local", "--global", "--system"):
+        shared = git("config", scope, "--includes", "--path", "--get", "core.hooksPath", allowed=(1, 128))
+        if not shared.returncode:
+            try:
+                if same_path(os.path.realpath(path(shared)), hook_dir):
+                    return True
+            except (OSError, ValueError):
+                continue
+    return False
+
+try:
+    checkout = os.path.realpath(path(git("rev-parse", "--show-toplevel")))
+    if not same_path(checkout, root):
+        raise ValueError("The ctx-kit project root must be the Git checkout root.")
+    common = os.path.realpath(path(git("rev-parse", "--git-common-dir")))
+    default = os.path.join(common, "hooks")
+    configured = git("config", "--path", "--get", "core.hooksPath", allowed=(1,))
+    effective = default if configured.returncode else path(configured)
+    hook_dir = os.path.realpath(effective)
+    default_path = not os.path.islink(default) and same_path(hook_dir, default)
+
+    writes_hooks = mode in ("preflight", "install", "uninstall")
+    if writes_hooks:
+        if same_path(hook_dir, root) or not inside(root, hook_dir):
+            if mode == "uninstall" and default_path:
+                git_dir = os.path.realpath(path(git("rev-parse", "--git-dir")))
+                if not same_path(git_dir, common):
+                    print(f"Warning: Shared hooks at {hook_dir} remain installed. Disabling Git sync for this checkout.", file=sys.stderr)
+                    sys.exit(3)
+            raise ValueError(f"Cannot manage hooks at {hook_dir}: the path must be inside this checkout. "
+                             "Linked worktrees may use a shared hooks directory; use checkout-local hooks or run log/backfill manually.")
+        if inside(os.path.realpath(context), hook_dir):
+            raise ValueError(f"Cannot manage hooks inside the ctx-kit context: {hook_dir}")
+        # Only the actual default hooks directory is supported inside Git metadata.
+        if inside(common, hook_dir) and not default_path:
+            raise ValueError(f"Cannot manage hooks in this Git metadata directory: {hook_dir}")
+        # Git uses the configured path as written. A missing component before '..'
+        # can make it unusable even when the normalized destination exists.
+        if not configured.returncode and not os.path.isdir(effective):
+            raise ValueError(f"Custom hook directory does not exist or is not a directory: {effective}")
+        if not default_path:
+            if not os.path.isdir(hook_dir):
+                raise ValueError(f"Custom hook directory does not exist or is not a directory: {hook_dir}")
+            parent = hook_dir
+            while not same_path(parent, root):
+                if os.path.lexists(os.path.join(parent, ".git")):
+                    raise ValueError(f"Cannot manage hooks inside another checkout: {hook_dir}")
+                parent = os.path.dirname(parent)
+            if tracked_hook_directory(hook_dir):
+                raise ValueError(f"Cannot manage hooks in a directory with Git-tracked files: {hook_dir}")
+        elif os.path.lexists(hook_dir) and not os.path.isdir(hook_dir):
+            raise ValueError(f"Hook path is not a directory: {hook_dir}")
+
+    if mode == "install" and not configured.returncode:
+        worktrees = git("worktree", "list", "--porcelain").stdout.splitlines()
+        if sum(line.startswith(b"worktree ") for line in worktrees) > 1:
+            extension = git("config", "--bool", "--get", "extensions.worktreeConfig", allowed=(1,))
+            if extension.stdout.strip() != b"true" or git(
+                    "config", "--worktree", "--path", "--get", "core.hooksPath", allowed=(1,)
+            ).stdout != configured.stdout:
+                print("Warning: core.hooksPath is not checkout-specific. A shared setting can redirect hooks in other worktrees.",
+                      file=sys.stderr)
+            elif shared_config_points_to(hook_dir):
+                print(f"Warning: A shared core.hooksPath also resolves to {hook_dir}. Check hook resolution in other worktrees.",
+                      file=sys.stderr)
+
+    if (mode in ("install", "uninstall", "status") and not default_path
+            and not os.path.islink(default) and inside(root, default) and has_inactive_wrapper(default)):
+        print(f"Warning: Inactive ctx-kit hook files at {default}. See hook troubleshooting before switching paths.",
+              file=sys.stderr)
+
+    sys.stdout.reconfigure(newline="\n")
+    print((hook_dir if writes_hooks else effective).replace(os.sep, "/"))
+except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+    print(f"Error: {error}", file=sys.stderr)
+    sys.exit(1)
+PYEOF
+}
+
 _manage_git_hook() {
   local hook_name="${2:-pre-commit}"
-  ctx_python - "$1" "$(py_path "$PROJECT_ROOT/.git/hooks/$hook_name")" <<'PYEOF'
+  ctx_python - "$1" "$(py_path "$3")" "$hook_name" <<'PYEOF'
 import errno
 import os
 import stat
 import sys
 import tempfile
 
-action, hook = sys.argv[1:]
-name = os.path.basename(hook)
+action, directory, name = sys.argv[1:]
+hook = os.path.join(directory, name)
 backup = hook + ".ctx-kit-original"
 begin = b"# --- BEGIN CTX-KIT GIT-SYNC HOOK ---"
 end = b"# --- END CTX-KIT GIT-SYNC HOOK ---"
@@ -2035,6 +2167,9 @@ def replace_text(path, content, mode):
             os.unlink(temporary)
 
 try:
+    if (action != "status"
+            and os.path.normcase(os.path.realpath(directory)) != os.path.normcase(os.path.abspath(directory))):
+        raise ValueError(f"Hook directory changed during setup: {directory}")
     info = inspect(hook)
     saved = inspect(backup)
     if info is not None and stat.S_ISLNK(info.st_mode):
@@ -2068,11 +2203,24 @@ try:
             content = content[:-len(legacy)]
             legacy_hook = True
 
-    if action in ("check-install", "check-uninstall"):
+    if action == "status":
+        if not (managed or legacy_hook):
+            print(f"  {name} hook: Not installed")
+        elif not os.access(hook, os.X_OK):
+            print(f"  {name} hook: Needs attention (not executable: {hook})")
+        elif legacy_hook:
+            print(f"  {name} hook: Legacy wrapper ({hook})")
+        else:
+            print(f"  {name} hook: Installed ({hook})")
+    elif action in ("check-install", "check-uninstall"):
         pass
     elif action == "install":
         if managed:
-            print(f"  {name.capitalize()} hook already installed in .git/hooks/{name}")
+            if os.access(hook, os.X_OK):
+                print(f"  {name.capitalize()} hook already installed at {hook}")
+            else:
+                replace_text(hook, content, stat.S_IMODE(info.st_mode) | stat.S_IXUSR)
+                print(f"  Restored executable permission on {hook}")
         else:
             os.makedirs(os.path.dirname(hook), exist_ok=True)
             if original:
@@ -2086,7 +2234,7 @@ try:
                         stream.flush()
                         os.fsync(stream.fileno())
             replace_text(hook, wrapper(original), 0o755)
-            print(f"  Installed {name} wrapper in .git/hooks/{name}")
+            print(f"  Installed {name} wrapper at {hook}")
     elif action == "uninstall":
         if managed:
             if original:
@@ -2099,10 +2247,13 @@ try:
             replace_text(hook, content, stat.S_IMODE(info.st_mode))
             print("  Removed legacy ctx-kit hook block")
         else:
-            print(f"  ctx-kit hook is not installed in .git/hooks/{name}")
+            print(f"  ctx-kit hook is not installed at {hook}")
     else:
         raise ValueError(f"Unknown hook action: {action}")
 except (OSError, ValueError) as error:
+    if action == "status":
+        print(f"  {name} hook: Needs attention ({error})")
+        sys.exit(0)
     print(f"Error: {error}", file=sys.stderr)
     sys.exit(1)
 PYEOF
@@ -2124,14 +2275,12 @@ _hook_install() {
   require_config
   resolve_context_dir
 
-  if [ ! -d "$PROJECT_ROOT/.git" ]; then
-    echo -e "${RED}Error: $PROJECT_ROOT is not a Git repository (.git not found).${NC}" >&2
-    return 1
-  fi
+  local hook_dir
+  hook_dir=$(_resolve_hook_dir install) || return $?
 
   # Refuse ambiguous hook/backup state before changing project configuration.
-  _manage_git_hook check-install pre-commit
-  _manage_git_hook check-install post-commit
+  _manage_git_hook check-install pre-commit "$hook_dir"
+  _manage_git_hook check-install post-commit "$hook_dir"
 
   local rel_context_dir="${CONTEXT_DIR#$PROJECT_ROOT/}"
   local ignore_pattern
@@ -2184,8 +2333,8 @@ PY
   fi
 
   # Install both wrappers before enabling integration in the configuration.
-  _manage_git_hook install post-commit
-  _manage_git_hook install pre-commit
+  _manage_git_hook install post-commit "$hook_dir"
+  _manage_git_hook install pre-commit "$hook_dir"
 
   # 3) Ensure git_sync is enabled in ctx.config.json
   config_python << 'PYEOF'
@@ -2201,7 +2350,7 @@ if "auto_log" not in data["git_sync"]:
     data["git_sync"]["auto_log"] = True
 write_config(data)
 PYEOF
-  echo -e "  ${GREEN}✓${NC} Enabled git_sync in ctx.config.json (auto_log: true)"
+  echo -e "  ${GREEN}✓${NC} Enabled git_sync in ctx.config.json"
 
   echo -e "\n${GREEN}🎉 Git sync hook setup complete!${NC}"
   echo "  - Changes in ${rel_context_dir}/ will be auto-committed locally on 'git commit'"
@@ -2211,11 +2360,19 @@ PYEOF
 
 _hook_uninstall() {
   require_config
-  require_python
-  _manage_git_hook check-uninstall pre-commit
-  _manage_git_hook check-uninstall post-commit
-  _manage_git_hook uninstall post-commit
-  _manage_git_hook uninstall pre-commit
+  resolve_context_dir
+  local hook_dir result=0
+  hook_dir=$(_resolve_hook_dir uninstall) || result=$?
+  case "$result" in
+    0)
+      _manage_git_hook check-uninstall pre-commit "$hook_dir"
+      _manage_git_hook check-uninstall post-commit "$hook_dir"
+      _manage_git_hook uninstall post-commit "$hook_dir"
+      _manage_git_hook uninstall pre-commit "$hook_dir"
+      ;;
+    3) ;;  # Keep shared wrappers and disable only this checkout's config.
+    *) return "$result" ;;
+  esac
 
   config_python << 'PYEOF'
 import json
@@ -2234,13 +2391,13 @@ _hook_status() {
   require_config
   resolve_context_dir
   local rel_context_dir="${CONTEXT_DIR#$PROJECT_ROOT/}"
-  local hook_file="$PROJECT_ROOT/.git/hooks/pre-commit"
-  local post_hook="$PROJECT_ROOT/.git/hooks/post-commit"
-  local HOOK_BEGIN="# --- BEGIN CTX-KIT GIT-SYNC HOOK ---"
+  local hook_dir
+  hook_dir=$(_resolve_hook_dir status) || hook_dir=""
 
   echo -e "${BOLD}[ctx hook status]${NC}"
   echo "  Project root:    $PROJECT_ROOT"
   echo "  Context dir:     $rel_context_dir"
+  echo "  Git hooks dir:   ${hook_dir:-Unavailable}"
 
   local cfg_status
   cfg_status=$(ctx_python -c '
@@ -2258,24 +2415,9 @@ print("{}|{}".format(gs.get("enabled", False), gs.get("auto_log", False)))' "$(p
     echo -e "  git_sync:        ${YELLOW}Disabled${NC} (auto_log: $cfg_autolog)"
   fi
 
-  if [ -f "$hook_file" ] && grep -q "$HOOK_BEGIN" "$hook_file"; then
-    echo -e "  pre-commit hook: ${GREEN}Installed${NC} ($hook_file)"
-  else
-    echo -e "  pre-commit hook: ${RED}Not installed${NC}"
-  fi
-
-  if [ -x "$post_hook" ] && grep -q '# --- BEGIN CTX-KIT POST-COMMIT HOOK ---' "$post_hook"; then
-    echo -e "  post-commit hook: ${GREEN}Installed${NC} ($post_hook)"
-  else
-    echo -e "  post-commit hook: ${RED}Not installed${NC} (run bash ${SCRIPT_PATH#$PROJECT_ROOT/} hook install)"
-  fi
-  local configured_hooks
-  configured_hooks=$(git -C "$PROJECT_ROOT" config --get core.hooksPath) || configured_hooks=""
-  if [ -n "$configured_hooks" ]; then
-    echo "Warning: core.hooksPath overrides .git/hooks; review your hook integration before relying on it." >&2
-  fi
-  if [ ! -d "$PROJECT_ROOT/.git" ]; then
-    echo "Warning: automatic installation requires a standard .git directory; review linked worktree integration separately." >&2
+  if [ -n "$hook_dir" ]; then
+    _manage_git_hook status pre-commit "$hook_dir"
+    _manage_git_hook status post-commit "$hook_dir"
   fi
 
   if git -C "$PROJECT_ROOT" check-ignore -q -- "$rel_context_dir/" 2>/dev/null; then
@@ -2294,9 +2436,15 @@ print("{}|{}".format(gs.get("enabled", False), gs.get("auto_log", False)))' "$(p
 }
 
 _hook_run_pre_commit() {
-  local post_hook="$PROJECT_ROOT/.git/hooks/post-commit"
-  if [ "${CTX_CONTEXT_SNAPSHOT:-}" != "1" ] &&
-     { [ ! -x "$post_hook" ] || ! grep -q '# --- BEGIN CTX-KIT POST-COMMIT HOOK ---' "$post_hook"; }; then
+  [ "${CTX_CONTEXT_SNAPSHOT:-}" != "1" ] || return 0
+  local hook_dir post_hook
+  if ! hook_dir=$(_resolve_hook_dir read); then
+    echo "[ctx] Warning: could not resolve the effective hooks directory." >&2
+    return 0
+  fi
+  post_hook="$hook_dir/post-commit"
+  if [ ! -f "$post_hook" ] || [ ! -x "$post_hook" ] ||
+     ! grep -q '# --- BEGIN CTX-KIT POST-COMMIT HOOK ---' "$post_hook"; then
     echo "[ctx] Warning: post-commit is missing. Run bash ${SCRIPT_PATH#$PROJECT_ROOT/} hook install, then bash ${SCRIPT_PATH#$PROJECT_ROOT/} backfill." >&2
   fi
   return 0
@@ -2435,6 +2583,7 @@ cmd_context_read() {
     else
       echo "Usage: bash ctx.sh handoff [--query TEXT] [--limit 0..50] [--max-chars 1000..100000] [--json]"
       echo "Quote explicit MASTER_PLAN sections and selected records with snapshot-local sources."
+      echo "Use --limit 0 without --query to read the plan without reading logs."
       echo "Default budget: 12000 Unicode code points, including final LF. No authority is granted."
     fi
     return 0
@@ -2484,10 +2633,26 @@ cmd_context_read() {
     CTX_READER_JSON="$json_output" context_reader_python
 }
 
+cmd_plan() {
+  if [ "$#" -eq 1 ] && { [ "$1" = --help ] || [ "$1" = -h ]; }; then
+    echo "Usage: bash ctx.sh plan record"
+    echo "Save the current MASTER_PLAN.md fingerprint and Git HEAD to plan-record.json."
+    return 0
+  fi
+  if [ "$#" -ne 1 ] || [ "$1" != record ]; then
+    echo "Usage: bash ctx.sh plan record" >&2
+    return 1
+  fi
+  resolve_view_context
+  CTX_VIEW_PROJECT="$(py_path "$PROJECT_ROOT")" CTX_VIEW_CONFIG="$(py_path "$CONFIG")" \
+    CTX_READER_ACTION=record-plan context_reader_python --manual-lock
+}
+
 context_reader_python() {
-  context_python --read-only <<'PYEOF'
+  context_python "${1:---read-only}" <<'PYEOF'
 # CTX_VIEW_IMPLEMENTATION_START
 # Viewer sources are read under the existing writer lock without recovery.
+from contextlib import nullcontext
 import datetime
 import math
 import re
@@ -2495,8 +2660,11 @@ import re
 
 VIEW_INPUT_BYTES = 20 * 1024 * 1024
 VIEW_ENTRY_LIMIT = 20000
+PLAN_DOCUMENT = ("plan", "MASTER_PLAN.md")
+PLAN_RECORD_PATH = "plan-record.json"
+GIT_OBJECT_ID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 VIEW_DOCUMENTS = (
-    ("plan", "MASTER_PLAN.md"), ("decisions", "decisions.md"),
+    PLAN_DOCUMENT, ("decisions", "decisions.md"),
     ("backlog", "backlog.md"), ("digest", "work-log/timeline-digest.md"),
     ("completed", "archive/completed-tasks.md"),
     ("deprecated", "archive/decisions-deprecated.md"),
@@ -2580,8 +2748,8 @@ def _view_source_paths(context):
     return paths
 
 
-def _view_read_sources(context, config_path):
-    paths = _view_source_paths(context)
+def _view_read_sources(context, config_path, plan_only):
+    paths = [PLAN_DOCUMENT[1]] if plan_only else _view_source_paths(context)
     result = {}
     total = 0
     config = _view_read_regular(config_path, "ctx.config.json", VIEW_INPUT_BYTES)
@@ -2627,7 +2795,8 @@ def _view_commit_ref(record):
     return full_commit if isinstance(full_commit, str) and full_commit else None
 
 
-def collect_snapshot(project_root, context_dir, config_path, output_path=None):
+def collect_snapshot(project_root, context_dir, config_path, output_path=None,
+                     plan_only=False, include_plan_record=False):
     project = os.path.realpath(os.fspath(project_root))
     context = os.path.realpath(os.fspath(context_dir))
     config_path = os.path.abspath(os.fspath(config_path))
@@ -2636,17 +2805,29 @@ def collect_snapshot(project_root, context_dir, config_path, output_path=None):
     if not os.path.isdir(context):
         raise ValueError("Context directory is missing; run bash ctx.sh init")
     started = _view_now()
-    # Validate parents and lock before context_lock can create or open anything.
-    _view_source_paths(context)
-    _view_check_input_path(context, "work-log/.ctx.lock")
+    # Full snapshots still coordinate with the writer and validate all input paths.
+    if not plan_only:
+        _view_source_paths(context)
+        _view_check_input_path(context, "work-log/.ctx.lock")
+    journal = os.path.join(context, "work-log", ".ctx-archive-transaction.json")
+
+    def check_archive_transaction():
+        try:
+            os.lstat(journal)
+        except (FileNotFoundError, NotADirectoryError):
+            return
+        raise ValueError("Incomplete archive transaction: work-log/.ctx-archive-transaction.json. "
+                         "Context reader will not recover it; follow the archive recovery guide before retrying.")
+
     for attempt in range(2):
-        with context_lock():
-            journal = os.path.join(context, "work-log", ".ctx-archive-transaction.json")
-            if os.path.lexists(journal):
-                raise ValueError("Incomplete archive transaction: work-log/.ctx-archive-transaction.json. "
-                                 "Viewer will not recover it; follow the archive recovery guide before retrying.")
-            first = _view_read_sources(context, config_path)
-            second = _view_read_sources(context, config_path)
+        lock = nullcontext() if plan_only else context_lock()
+        with lock:
+            # Archive can atomically replace MASTER_PLAN.md during a multi-file transaction.
+            check_archive_transaction()
+            first = _view_read_sources(context, config_path, plan_only)
+            second = _view_read_sources(context, config_path, plan_only)
+            if plan_only:
+                check_archive_transaction()
             if first != second:
                 if attempt == 0:
                     continue
@@ -2668,7 +2849,7 @@ def collect_snapshot(project_root, context_dir, config_path, output_path=None):
                 raise ValueError("Viewer configuration changed context; retry the command")
             break
     documents = []
-    for key, relative in VIEW_DOCUMENTS:
+    for key, relative in ((PLAN_DOCUMENT,) if plan_only else VIEW_DOCUMENTS):
         content = source_data[relative]
         documents.append({"key": key, "path": relative, "sourceKind": "document",
                           "status": "present" if content is not None else "missing",
@@ -2695,6 +2876,7 @@ def collect_snapshot(project_root, context_dir, config_path, output_path=None):
     refs = sorted({ref for ref in (_view_commit_ref(entry["record"]) for entry in entries)
                    if ref is not None and ref not in ("pending", "uncommitted")})
     protected = [config_path] + [os.path.join(context, *path.split("/")) for path in paths]
+    protected.append(os.path.join(context, PLAN_RECORD_PATH))
     script = os.environ.get("CTX_VIEW_SCRIPT", os.path.join(project, "ctx.sh"))
     protected.extend([script, os.path.join(context, "work-log", ".ctx.lock"), journal])
     manifest = build_source_manifest(config_data[0], {
@@ -2703,6 +2885,8 @@ def collect_snapshot(project_root, context_dir, config_path, output_path=None):
     if output_path is not None:
         excluded.extend([os.path.abspath(os.fspath(output_path)), os.path.realpath(os.fspath(output_path))])
     return {"sourceManifest": manifest, "snapshotId": snapshot_id(manifest),
+            "sourceScope": "plan" if plan_only else "all",
+            "planRecord": read_plan_record(context) if include_plan_record else {"status": "missing"},
             "sourceLookup": {row["path"]: row for row in manifest if row["root"] == "context"},
             "project": {"name": os.path.basename(project),
                         "contextPath": os.path.relpath(context, project).replace(os.sep, "/")},
@@ -2736,10 +2920,7 @@ def _view_git_changes(raw):
     return changes
 
 
-def collect_git_snapshot(project_root, excluded_paths, commit_refs):
-    root = os.path.realpath(os.fspath(project_root))
-    result = {"status": "unavailable", "observedAt": _view_now(), "branch": None,
-              "head": None, "changes": [], "commitObjects": {}, "warnings": []}
+def _view_git_query(root):
     env = os.environ.copy()
     for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
                  "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
@@ -2757,6 +2938,57 @@ def collect_git_snapshot(project_root, excluded_paths, commit_refs):
             raise ValueError("Git {} failed: {}".format(args[0], message or completed.returncode))
         return completed
 
+    return query
+
+
+def _view_git_head(query, revision="HEAD"):
+    current = query(["rev-parse", "--verify", "--quiet", revision], allowed=(1,))
+    if current.returncode == 1 and not current.stderr:
+        return None
+    if current.returncode:
+        raise ValueError("Git HEAD query failed: " + current.stderr.decode("utf-8", errors="replace"))
+    return current.stdout.decode("ascii").strip()
+
+
+def record_plan(project_root, context_dir, config_path):
+    root = os.path.realpath(project_root)
+    context = os.path.realpath(context_dir)
+    if not _view_inside(root, context) or not os.path.isdir(context):
+        raise ValueError("Plan record requires an initialized context directory inside the project.")
+    query = _view_git_query(root)
+    git_root = os.path.realpath(os.fsdecode(query(["rev-parse", "--show-toplevel"]).stdout).rstrip("\r\n"))
+    if not os.path.samefile(git_root, root):
+        raise ValueError("Plan record requires ctx.sh to be installed at the Git checkout root or in its scripts directory.")
+
+    _view_check_input_path(context, "work-log/.ctx.lock")
+    with context_lock():
+        head = _view_git_head(query, "HEAD^{commit}")
+        if not head or not GIT_OBJECT_ID.fullmatch(head):
+            raise ValueError("Plan record requires an existing Git HEAD commit.")
+        snapshot = collect_snapshot(root, context, config_path, plan_only=True)
+        plan_sha = snapshot["sourceLookup"][PLAN_DOCUMENT[1]]["sha256"]
+        if plan_sha is None:
+            raise ValueError("MASTER_PLAN.md is missing; write a plan before recording its HEAD.")
+        if _view_git_head(query, "HEAD^{commit}") != head:
+            raise ValueError("Git HEAD changed while recording the plan; retry from a stable checkout.")
+        _, latest_config, latest_sources = _view_read_sources(context, config_path, plan_only=True)
+        latest = build_source_manifest(latest_config[0], {
+            name: data[0] if data is not None else None for name, data in latest_sources.items()})
+        if latest != snapshot["sourceManifest"]:
+            raise ValueError("Plan or configuration changed while recording; retry after saving your edits.")
+
+        _view_check_input_path(context, PLAN_RECORD_PATH)
+        record = {"version": 1, "recordedAt": _view_now(), "head": head, "planSha256": plan_sha}
+        atomic_write_text(os.path.join(context, PLAN_RECORD_PATH),
+                          json.dumps(record, indent=2) + "\n")
+    print("Recorded plan at Git HEAD {} in {}".format(head, PLAN_RECORD_PATH))
+
+
+def collect_git_snapshot(project_root, excluded_paths, commit_refs):
+    root = os.path.realpath(os.fspath(project_root))
+    result = {"status": "unavailable", "observedAt": _view_now(), "branch": None,
+              "head": None, "changes": [], "commitObjects": {}, "warnings": []}
+    query = _view_git_query(root)
     try:
         probe = query(["rev-parse", "--is-inside-work-tree"], allowed=(128,))
         if probe.returncode:
@@ -2781,22 +3013,14 @@ def collect_git_snapshot(project_root, excluded_paths, commit_refs):
                 relative = os.path.relpath(os.fspath(path), root).replace(os.sep, "/")
                 status_args.append(":(exclude,literal)" + relative)
 
-        def head():
-            current = query(["rev-parse", "--verify", "--quiet", "HEAD"], allowed=(1,))
-            if current.returncode == 1 and not current.stderr:
-                return None
-            if current.returncode:
-                raise ValueError("Git HEAD query failed: " + current.stderr.decode("utf-8", errors="replace"))
-            return current.stdout.decode("ascii").strip()
-
         for attempt in range(2):
-            before_head = head()
+            before_head = _view_git_head(query)
             before_status = query(status_args).stdout
             branch_result = query(["symbolic-ref", "--quiet", "--short", "HEAD"], allowed=(1,))
             if branch_result.returncode and branch_result.stderr:
                 raise ValueError("Git branch query failed: " + branch_result.stderr.decode("utf-8", errors="replace"))
             branch = branch_result.stdout.decode("utf-8").rstrip("\n") if not branch_result.returncode else None
-            after_head = head()
+            after_head = _view_git_head(query)
             after_status = query(status_args).stdout
             if before_head == after_head and before_status == after_status:
                 result.update(status="available", head=before_head, branch=branch,
@@ -2844,6 +3068,51 @@ def _view_timestamp(value):
         return parsed.timestamp()
     except (ValueError, OverflowError, OSError):
         return None
+
+
+def read_plan_record(context):
+    path = os.path.join(context, PLAN_RECORD_PATH)
+
+    def unique_fields(pairs):
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise ValueError("Duplicate fields in plan record")
+        return fields
+
+    try:
+        _view_check_input_path(context, PLAN_RECORD_PATH)
+        first = _view_read_regular(path, PLAN_RECORD_PATH, 4096)
+        if first != _view_read_regular(path, PLAN_RECORD_PATH, 4096):
+            raise ValueError("Plan record changed during observation")
+        if first is None:
+            return {"status": "missing"}
+        data, fingerprint = first
+        record = json.loads(_view_decode(data, PLAN_RECORD_PATH), object_pairs_hook=unique_fields)
+        if not isinstance(record, dict) or type(record.get("version")) is not int or record["version"] != 1:
+            raise ValueError("Unsupported plan record")
+        head, plan_sha, recorded_at = (record.get(key) for key in ("head", "planSha256", "recordedAt"))
+        if (not isinstance(head, str) or not GIT_OBJECT_ID.fullmatch(head)
+                or not isinstance(plan_sha, str) or not re.fullmatch(r"[0-9a-f]{64}", plan_sha)
+                or _view_timestamp(recorded_at) is None):
+            raise ValueError("Invalid plan record")
+        return {"status": "recorded", "recordedHead": head, "recordedAt": recorded_at,
+                "planSha256": plan_sha, "recordSha256": fingerprint[-1].hex()}
+    except (OSError, ValueError, RecursionError):
+        return {"status": "invalid"}
+
+
+def compare_plan_record(snapshot, current_head):
+    record = dict(snapshot.get("planRecord", {"status": "missing"}))
+    record["headComparison"] = "unavailable"
+    if record["status"] == "recorded":
+        plan_sha = snapshot["sourceLookup"][PLAN_DOCUMENT[1]]["sha256"]
+        record["planStatus"] = ("missing" if plan_sha is None else
+                                "match" if plan_sha == record["planSha256"] else "changed")
+        if current_head:
+            recorded_head = record["recordedHead"]
+            record["headComparison"] = ("format_mismatch" if len(recorded_head) != len(current_head) else
+                                        "same" if recorded_head == current_head else "different")
+    return record
 
 
 def build_view_model(snapshot, git_snapshot, generated_at):
@@ -3097,7 +3366,7 @@ def render_search_output(snapshot, hits, options):
 
 class _ContextWarnings:
     CODES = ("missing_section", "duplicate_heading", "ambiguous_markdown", "unknown_timestamp",
-             "terminal_controls", "bidi_controls", "git_unavailable", "omission")
+             "terminal_controls", "bidi_controls", "git_unavailable", "omission", "logs_not_read")
 
     def __init__(self):
         self.groups = {}
@@ -3327,6 +3596,7 @@ def build_doctor(snapshot):
     warning_data = warnings.export()
     documented = all(s["status"] == "present" for s in sections) and warning_data["total"] == 0
     return {"schemaVersion": 1, "scope": "handoff", "grantsAuthority": False, "notice": HANDOFF_NOTICE,
+            "sourceScope": snapshot["sourceScope"],
             "snapshotId": snapshot["snapshotId"], "collectedAt": snapshot["collectionFinishedAt"],
             "status": "documented" if documented else "needs_attention",
             "sections": checks, "warnings": warning_data}
@@ -3336,7 +3606,7 @@ def render_doctor(report, json_output):
     if json_output:
         return json.dumps(report, ensure_ascii=True, indent=2) + "\n"
     lines = ["인수인계 문서 진단 · " + report["status"],
-             "범위: 필수 섹션 기재·구조. 설치·훅·최신성·실제 검증 성공은 검사하지 않습니다.",
+             "범위: MASTER_PLAN.md 필수 섹션 기재·구조. 로그·설치·훅·최신성·실제 검증 성공은 검사하지 않습니다.",
              report["notice"], "snapshotId: " + report["snapshotId"]]
     for section in report["sections"]:
         lines.extend(["", "{}: {} (제목 {}, 본문 블록 {})".format(
@@ -3367,18 +3637,23 @@ def build_handoff(snapshot, git_snapshot, options):
                         "summary": record.get("summary") if isinstance(record.get("summary"), str) else None,
                         "recordText": entry["recordText"],
                         "source": source_ref(snapshot, entry["sourcePath"], entry["sourceLine"], entry["sourceLine"])})
-    return {"schemaVersion": 1, "grantsAuthority": False, "notice": HANDOFF_NOTICE,
+    packet = {"schemaVersion": 1, "grantsAuthority": False, "notice": HANDOFF_NOTICE,
             "snapshotId": snapshot["snapshotId"],
             "collectedAt": snapshot["collectionFinishedAt"],
             "status": "complete" if all(s["status"] == "present" for s in sections) else "incomplete",
             "mandatory": sections,
             "git": {"status": git_snapshot["status"], "observedAt": git_snapshot["observedAt"],
                     "branch": git_snapshot.get("branch"), "head": git_snapshot.get("head"),
+                    "planRecord": compare_plan_record(snapshot, git_snapshot.get("head")),
                     "changeCount": len(git_snapshot.get("changes", [])) if git_snapshot["status"] == "available" else None},
             "records": records,
             "selection": {"available": len(entries), "selected": len(records),
                           "omittedByLimit": len(entries) - len(records), "omittedByBudget": 0},
             "_warnings": warnings, "_fragments": {}}
+    if snapshot.get("sourceScope") == "plan":
+        packet["sourceScope"] = "plan"
+        packet["selection"]["logsRead"] = False
+    return packet
 
 
 def literal_block(text):
@@ -3409,6 +3684,8 @@ def _handoff_packet(model):
     warnings.add("bidi_controls", "선택 원문에 bidi 제어문자가 있음", bidi)
     omitted = model["selection"]["omittedByLimit"] + model["selection"]["omittedByBudget"]
     warnings.add("omission", "선정 제한 또는 출력 예산으로 추가 기록 생략", omitted)
+    if model.get("sourceScope") == "plan":
+        warnings.add("logs_not_read", "필수 인수인계 범위에서는 로그를 조회하거나 집계하지 않음")
     packet.update(warnings=warnings.export(), displayStats=stats)
     return packet
 
@@ -3440,6 +3717,8 @@ def render_handoff(model, format_name):
             parts.append("출처: " + json.dumps(block["source"], ensure_ascii=True) + "\n")
     parts.extend(["\n## 생성 시점 Git 조회\n", literal_block(json.dumps(packet["git"], ensure_ascii=True)),
                   "\n## 선택한 기록 · 당시 보고\n"])
+    if packet.get("sourceScope") == "plan":
+        parts.append("수집 범위: 설정과 MASTER_PLAN.md. 로그를 읽거나 집계하지 않았습니다.\n")
     for row in packet["records"]:
         key = (format_name, row["ref"])
         if key not in cache:
@@ -3505,11 +3784,14 @@ def run_context_command():
         raise ValueError("Read-only command cannot write HTML or open a browser")
     options = _context_options()
     root, config, context = os.environ["CTX_VIEW_PROJECT"], os.environ["CTX_VIEW_CONFIG"], os.environ["CTX_STORAGE_DIR"]
-    snapshot = collect_snapshot(root, context, config)
-    if os.environ["CTX_READER_ACTION"] == "search":
+    action = os.environ["CTX_READER_ACTION"]
+    plan_only = action == "doctor" or (action == "handoff" and options["limit"] == 0 and options["query"] is None)
+    snapshot = collect_snapshot(root, context, config, plan_only=plan_only,
+                                include_plan_record=action == "handoff")
+    if action == "search":
         hits = search_units(build_search_units(snapshot), options["terms"], options["scope"])
         output = render_search_output(snapshot, hits, options)
-    elif os.environ["CTX_READER_ACTION"] == "doctor":
+    elif action == "doctor":
         output = render_doctor(build_doctor(snapshot), options["json"])
     else:
         git_snapshot = collect_git_snapshot(root, snapshot["excludedPaths"], [])
@@ -4843,7 +5125,7 @@ def run_view():
     initial_output = _view_existing_output(output_path)
     initial_realpath = os.path.realpath(output_path)
     initial_parents = _view_parent_signature(output_path, project_root)
-    snapshot = collect_snapshot(project_root, context_dir, config_path, output_path)
+    snapshot = collect_snapshot(project_root, context_dir, config_path, output_path, include_plan_record=True)
     git_snapshot = collect_git_snapshot(project_root, snapshot["excludedPaths"], snapshot["commitRefs"])
     generated_at = _view_now()
     model = build_view_model(snapshot, git_snapshot, generated_at)
@@ -4877,8 +5159,11 @@ if os.environ["CTX_READER_ACTION"] == "view":
     run_view()
 else:
     try:
-        run_context_command()
-    except (OSError, ValueError, RecursionError) as error:
+        if os.environ["CTX_READER_ACTION"] == "record-plan":
+            record_plan(os.environ["CTX_VIEW_PROJECT"], os.environ["CTX_STORAGE_DIR"], os.environ["CTX_VIEW_CONFIG"])
+        else:
+            run_context_command()
+    except (OSError, ValueError, RecursionError, subprocess.TimeoutExpired) as error:
         print("Error: " + safe_output_text(str(error)), file=sys.stderr)
         sys.exit(1)
 PYEOF
@@ -4902,6 +5187,7 @@ case "${1:-help}" in
   log|record) cmd_log "${@:2}" ;;
   timeline) cmd_timeline "${@:2}" ;;
   view)     cmd_view "${@:2}" ;;
+  plan)     cmd_plan "${@:2}" ;;
   search|handoff|doctor) cmd_context_read "${@:1}" ;;
   backfill) cmd_backfill "${@:2}" ;;
   archive)  cmd_archive "${@:2}" ;;

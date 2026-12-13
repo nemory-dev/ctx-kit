@@ -89,7 +89,7 @@ bash ctx.sh hook status
 
 ## 규칙 파일 충돌, 누락, 잘못된 링크
 
-`Conflict: ... already exists and is not a ctx-managed symlink`는 기존 일반 파일, 디렉터리, 다른 원본을 향하는 링크, 관련 없는 끊어진 링크를 보호하는 오류입니다. `sync`는 링크나 계획의 날짜를 바꾸기 전에 활성 대상 전체의 충돌을 확인합니다. 첫 `init`은 이 충돌을 만나기 전에 템플릿을 일부 생성했을 수 있습니다.
+`Conflict: ... already exists and is not a ctx-managed symlink`는 기존 일반 파일, 디렉터리, 다른 원본을 향하는 링크, 관련 없는 끊어진 링크를 보호하는 오류입니다. `sync`는 링크를 바꾸기 전에 활성 대상 전체의 충돌을 확인합니다. 첫 `init`은 이 충돌을 만나기 전에 템플릿을 일부 생성했을 수 있습니다.
 
 변경 전에 설정한 원본과 실제 링크 대상을 확인하세요.
 
@@ -148,12 +148,24 @@ bash ctx.sh hook status
 
 | 확인 결과 | 의미와 안전한 다음 단계 |
 | --- | --- |
-| Git worktree처럼 `.git`이 파일임 | 설치기는 `.git` **디렉터리**를 요구하므로 정상 worktree에서도 `.git not found`를 표시할 수 있습니다. 수동 `log`·`backfill`을 사용하고 실제 Git 디렉터리를 쓰는 훅 연동은 저장소 담당자와 검토하세요. |
-| `core.hooksPath`가 설정됨 | 설치기와 `hook status`는 이 설정을 따르지 않고 `.git/hooks/pre-commit`·`.git/hooks/post-commit`을 대상으로 하며 status는 다른 실행 경로를 경고합니다. “Installed”만으로 Git이 그 파일을 실행한다고 볼 수 없습니다. 기존 훅 체계를 검토한 뒤 그곳에 연동하세요. |
+| 연결된 worktree가 기본 공유 훅 경로를 사용함 | 설치 시 공유 디렉터리 변경을 거부합니다. 해당 worktree에서 `hook uninstall`을 실행하면 로컬 설정의 ctx-kit Git 동기화만 끄고 공유 래퍼는 보존합니다. |
+| `core.hooksPath`가 설정됨 | `hook status`가 실제 경로를 표시합니다. 상대 경로는 체크아웃 루트를 기준으로 해석합니다. 설치·제거하려면 사용자 지정 디렉터리가 현재 체크아웃 안에 이미 존재하고, 컨텍스트 디렉터리 밖에 있으며, Git이 추적하는 파일이 없어야 합니다. |
+| 설치 후 `core.hooksPath`를 변경함 | 래퍼는 이전 경로에 남습니다. 원본을 복원하려면 이전 경로가 적용된 상태에서 `hook uninstall`을 실행한 뒤 필요에 따라 새 경로를 설정하고 설치하세요. |
 | 이전 인라인 훅이 ctx-kit 실행 전에 종료됨 | 갱신한 CLI로 `bash ctx.sh hook install`을 실행해 알려진 인라인 블록을 wrapper로 변환합니다. 실행 가능한 보관 원본을 먼저 실행하며, 원본이 0이 아닌 코드로 종료하면 여전히 커밋을 막고 ctx-kit을 실행하지 않습니다. |
 | wrapper 수정, 백업 충돌, 원본 백업 누락 | 두 훅 파일과 각각의 `.ctx-kit-original` 백업이 있으면 보존합니다. 설치·제거 시 안전하지 않은 교체를 거부하므로 표시된 파일을 확인하고 의도한 원본을 복구한 뒤 재시도하세요. 오류를 우회하려고 백업을 삭제하지 마세요. |
 | 훅에서 CLI를 찾지 못함 | 설치된 wrapper는 루트의 `ctx.sh`와 `scripts/ctx.sh`만 확인합니다. 지원되는 위치를 복원하세요. |
 | `Author identity unknown` 또는 로컬 Git 커밋 실패 | 컨텍스트는 독립 Git 저장소를 쓰며 설치 중 첫 로컬 커밋 오류는 숨겨질 수 있습니다. 아래 명령으로 해당 저장소의 작성자 설정을 확인하고, 의도한 작성자 정보를 직접 설정한 뒤 재시도하세요. |
+
+연결된 worktree 하나에만 사용자 지정 훅을 쓰려면 worktree 전용 설정을 사용하세요. 일반 저장소 설정의 `core.hooksPath`는 모든 연결된 체크아웃의 훅 경로를 바꿉니다. worktree 하나를 위해 공유 설정을 바꿨다면 이전 값으로 복원한 뒤 worktree 전용 값을 추가하세요. `extensions.worktreeConfig`를 켜기 전에 저장소의 Git 버전 요구사항과 기존 `core.bare`·`core.worktree` 설정을 확인하세요. [Git worktree 설정](https://git-scm.com/docs/git-worktree#_configuration_file)
+
+```bash
+git config extensions.worktreeConfig true
+mkdir -p .local-hooks
+git config --worktree core.hooksPath .local-hooks
+bash ctx.sh hook install
+```
+
+기본 디렉터리에 비활성 ctx-kit 훅이 있다는 경고가 나오면 래퍼와 `.ctx-kit-original` 파일을 함께 보존하세요. 원본을 복원하려면 경고에 표시된 디렉터리가 적용된 상태에서 `hook uninstall`을 실행하세요.
 
 ```bash
 git -C sample-context config --get user.name

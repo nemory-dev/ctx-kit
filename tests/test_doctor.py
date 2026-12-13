@@ -93,17 +93,23 @@ class DoctorTests(ContextReadCase):
         self.assertFalse(self.output.exists())
         self.assertFalse((self.project / "rogue.html").exists())
 
-    def test_corrupt_inputs_and_pending_archive_fail_without_partial_stdout(self):
+    def test_ignores_corrupt_logs_without_creating_a_lock(self):
+        self.complete_plan()
         path = self.write_jsonl("work-log/timeline.jsonl", [])
+        expected = self.doctor()["snapshotId"]
         for content in (b'{"bad":', b'[]\n', b'\xff\n'):
             path.write_bytes(content)
             before = self.source_snapshot()
-            result = self.run_ctx("doctor", "--json")
-            self.assertEqual(result.returncode, 1)
-            self.assertEqual(result.stdout, "")
-            self.assertIn("timeline.jsonl", result.stderr)
+            report = self.doctor()
+            self.assertEqual(report["status"], "documented")
+            self.assertEqual(report["sourceScope"], "plan")
+            self.assertEqual(report["snapshotId"], expected)
             self.assertEqual(self.source_snapshot(), before)
-        path.write_text("")
+            self.assertFalse((path.parent / ".ctx.lock").exists())
+
+    def test_pending_archive_fails_before_reporting_a_potentially_partial_plan(self):
+        self.complete_plan()
+        self.write_jsonl("work-log/timeline.jsonl", [])
         journal = self.context / "work-log/.ctx-archive-transaction.json"
         journal.write_text('{"unfinished":true}')
         result = self.run_ctx("doctor", "--json")
@@ -140,7 +146,8 @@ class DoctorTests(ContextReadCase):
         directory.mkdir()
         self.script = self.script.rename(directory / "ctx.sh")
         data = self.doctor()
-        self.assertEqual(data["snapshotId"], self.search("Ready")["snapshotId"])
+        self.assertEqual(data["snapshotId"], self.handoff("--limit", "0")["snapshotId"])
+        self.assertNotEqual(data["snapshotId"], self.search("Ready")["snapshotId"])
         result = self.run_ctx("doctor")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("needs_attention", result.stdout)

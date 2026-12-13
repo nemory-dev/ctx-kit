@@ -1,6 +1,7 @@
 """Standalone initialization and session-closure CLI regression checks."""
 
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -52,6 +53,25 @@ class InitTests(unittest.TestCase):
             self.assertEqual(
                 (self.project / link).resolve(), self.context / "AGENT_RULES.md"
             )
+
+    def test_context_only_init_preserves_existing_entry_points_and_config(self):
+        self.install()
+        agents = self.project / "AGENTS.md"
+        agents.write_bytes(b"# Team instructions\r\nProtect existing notes.\r\n")
+        claude = self.project / "CLAUDE.md"
+        claude.symlink_to("AGENTS.md")
+        config = (self.project / "ctx.config.json").read_bytes()
+        for _ in range(2):
+            result = self.run_ctx("init", "--no-agent-links", "--no-hook", "--no-backfill")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(agents.read_bytes(), b"# Team instructions\r\nProtect existing notes.\r\n")
+        self.assertEqual(os.readlink(claude), "AGENTS.md")
+        self.assertEqual((self.project / "ctx.config.json").read_bytes(), config)
+        self.assertTrue((self.context / "MASTER_PLAN.md").is_file())
+        self.assertFalse((self.project / ".cursor").exists())
+        collision = self.run_ctx("init", "--no-hook", "--no-backfill")
+        self.assertNotEqual(collision.returncode, 0)
+        self.assertIn("--no-agent-links", collision.stderr)
 
     def test_standalone_init_without_config_uses_same_rules(self):
         self.install()
@@ -121,6 +141,7 @@ class InitTests(unittest.TestCase):
         self.install()
         self.initialize()
         plan = (self.context / "MASTER_PLAN.md").read_text(encoding="utf-8")
+        self.assertIn("> Last Updated: YYYY-MM-DD\n", plan)
         for heading in ("Constraints", "Current State", "Next Actions", "Verification", "Unverified"):
             self.assertIn("## " + heading + "\n", plan)
         result = self.run_ctx("handoff", "--json")

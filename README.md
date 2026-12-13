@@ -77,7 +77,7 @@ project/
     └── archive/                    completed tasks, retired decisions, monthly logs
 ```
 
-The context directory comes from `source` in `ctx.config.json`. Plan and decision files are edited by you or an authorized agent. `sync` maintains links and refreshes the plan date; it does not infer progress or upgrade customized rule content.
+The context directory comes from `source` in `ctx.config.json`. You or an authorized agent edit plan and decision files and maintain the plan date. `sync` manages rule links.
 
 The generated rules point agents to `bash ctx.sh handoff --limit 0` when resuming work and `bash ctx.sh search --query "keyword"` when a task needs past decisions or work history. Record outcomes that a later session will need and verify each new `log` entry. See the [workflow guide](docs/en/workflows.md) for examples.
 
@@ -97,7 +97,7 @@ Run commands from the project root. If installed under `scripts/`, use `bash scr
 | --- | --- |
 | `bash ctx.sh init --no-hook --no-backfill` | Create missing context templates and rule links |
 | `bash ctx.sh status` | Display the plan summary and link status |
-| `bash ctx.sh sync` | Check conflicts, maintain links, and refresh the plan date |
+| `bash ctx.sh sync` | Check rule-link conflicts and update links |
 | `bash ctx.sh list` | List configured agents |
 | `bash ctx.sh enable Cursor` / `disable Cursor` | Change an agent setting and run sync |
 | `bash ctx.sh log --summary "..."` | Record a work unit; `record` is an alias |
@@ -105,6 +105,7 @@ Run commands from the project root. If installed under `scripts/`, use `bash scr
 | `bash ctx.sh view --open` | Generate an offline context snapshot and open it in a browser |
 | `bash ctx.sh search --query "timeout cache"` | Search documents and active/archived work records |
 | `bash ctx.sh handoff --limit 5` | Quote handoff evidence with missing sections and historical reports labeled |
+| `bash ctx.sh plan record` | Record the plan fingerprint and Git HEAD for handoff comparison |
 | `bash ctx.sh doctor --json` | Diagnose missing, ambiguous, or repeated handoff sections |
 | `bash ctx.sh backfill --limit 30` | Import recent Git commits into the active timeline |
 | `bash ctx.sh archive --keep 30` | Archive completed tasks, retired decisions, and older logs |

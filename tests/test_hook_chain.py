@@ -82,6 +82,225 @@ class HookChainTests(unittest.TestCase):
         self.assertTrue(self.log.is_file(), "The ctx hook did not record the completed commit")
         return [json.loads(line) for line in self.log.read_text().splitlines()]
 
+    def test_noninteractive_init_installs_hooks_only_with_explicit_opt_in(self):
+        config = self.project / "ctx.config.json"
+        original = config.read_bytes()
+        self.assert_success(self.run_ctx("init", "--no-backfill"))
+        self.assertFalse(self.hook.exists())
+        self.assertFalse((self.project / ".gitignore").exists())
+        self.assertFalse((self.context / ".git").exists())
+        self.assertEqual(config.read_bytes(), original)
+        self.assert_success(self.run_ctx("init", "--hook", "--no-backfill"))
+        self.assertTrue(self.hook.is_file())
+
+    def test_custom_hook_path_chains_records_and_restores_the_original(self):
+        custom = self.project / "local hooks"
+        custom.mkdir()
+        original = b"#!/bin/sh\nprintf invoked > pre-ran\n"
+        custom_pre = custom / "pre-commit"
+        custom_pre.write_bytes(original)
+        custom_pre.chmod(0o750)
+        self.git("config", "core.hooksPath", "missing/../local hooks")
+        refused = self.run_ctx("hook", "install")
+        self.assertNotEqual(refused.returncode, 0, refused.stdout + refused.stderr)
+        self.assertIn("Custom hook directory does not exist", refused.stderr)
+        self.assertEqual(custom_pre.read_bytes(), original)
+        self.assertFalse((self.project / ".gitignore").exists())
+        self.git("config", "core.hooksPath", "local hooks")
+        self.install()
+        self.assertFalse(self.hook.exists())
+        self.assertTrue((custom / "post-commit").is_file())
+        self.assertIn(str(custom), self.assert_success(self.run_ctx("hook", "status")).stdout)
+        self.stage_app()
+        committed = self.assert_success(self.run_command("git", "commit", "--quiet", "-m", "custom hook"))
+        self.assertNotIn("post-commit is missing", committed.stderr)
+        self.assertEqual((self.project / "pre-ran").read_text(), "invoked")
+        self.assertEqual(self.read_entries()[-1]["fullCommit"], self.git("rev-parse", "HEAD"))
+        self.git("config", "core.hooksPath", str(custom))
+        self.assert_success(self.run_ctx("hook", "uninstall"))
+        self.assertEqual(custom_pre.read_bytes(), original)
+        self.assertEqual(custom_pre.stat().st_mode & 0o777, 0o750)
+        self.assertFalse((custom / "post-commit").exists())
+        self.assertFalse((custom / "pre-commit.ctx-kit-original").exists())
+
+    def test_refuses_external_or_tracked_hook_paths_before_writing(self):
+        config = self.project / "ctx.config.json"
+        original = config.read_bytes()
+        custom = self.project / "team-hooks"
+        custom.mkdir()
+        original_hook = custom / "pre-commit"
+        original_hook.write_text("#!/bin/sh\nexit 0\n")
+        self.git("add", "team-hooks/pre-commit")
+        with tempfile.TemporaryDirectory(prefix="ctx-kit-external-hooks-") as outside:
+            alias = self.project / "hook-alias"
+            alias.symlink_to(outside, target_is_directory=True)
+            for path in (outside, str(alias), str(custom)):
+                with self.subTest(path=path):
+                    self.git("config", "core.hooksPath", path)
+                    result = self.run_ctx("hook", "install")
+                    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn("Cannot manage hooks", result.stderr)
+                    self.assertFalse(self.hook.exists())
+                    self.assertFalse((self.project / ".gitignore").exists())
+                    self.assertFalse((self.context / ".git").exists())
+                    self.assertEqual(config.read_bytes(), original)
+                    self.assertEqual(original_hook.read_text(), "#!/bin/sh\nexit 0\n")
+                    self.assertEqual(list(Path(outside).iterdir()), [])
+
+    def test_refuses_a_case_alias_of_tracked_hook_directory(self):
+        custom = self.project / "team-hooks"
+        custom.mkdir()
+        alias = self.project / "TEAM-HOOKS"
+        if not alias.is_dir():
+            self.skipTest("Case-insensitive filesystem required")
+        hook = custom / "pre-commit"
+        original = b"#!/bin/sh\nexit 0\n"
+        hook.write_bytes(original)
+        hook.chmod(0o755)
+        self.git("add", "team-hooks/pre-commit")
+        self.git("config", "core.hooksPath", alias.name)
+        result = self.run_ctx("hook", "install")
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Git-tracked", result.stderr)
+        self.assertEqual(hook.read_bytes(), original)
+        self.assertFalse((custom / "post-commit").exists())
+        self.assertFalse((self.project / ".gitignore").exists())
+
+        # A filesystem-only rename can change the directory entry without
+        # changing the spelling Git still tracks.
+        staging = self.project / "rename-stage"
+        custom.rename(staging)
+        staging.rename(alias)
+        result = self.run_ctx("hook", "install")
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Git-tracked", result.stderr)
+        self.assertEqual((alias / "pre-commit").read_bytes(), original)
+
+    def test_status_flags_broken_wrappers_and_reinstall_restores_execution(self):
+        self.install()
+        post = self.hook.with_name("post-commit")
+        original = post.read_bytes()
+        post.chmod(0o644)
+        status = self.assert_success(self.run_ctx("hook", "status"))
+        self.assertIn("post-commit hook: Needs attention (not executable", status.stdout)
+        self.install()
+        self.assertTrue(os.access(post, os.X_OK))
+        self.assertEqual(post.read_bytes(), original)
+        post.write_bytes(b"#!/bin/sh\n# --- BEGIN CTX-KIT POST-COMMIT HOOK ---\nexit 0\n")
+        status = self.assert_success(self.run_ctx("hook", "status"))
+        self.assertIn("post-commit hook: Needs attention (Modified or unrecognized", status.stdout)
+
+    def test_status_without_git_still_reports_configuration(self):
+        with tempfile.TemporaryDirectory(prefix="ctx-no-git-status-") as path:
+            project = Path(path)
+            shutil.copy2(self.script, project)
+            shutil.copy2(self.project / "ctx.config.json", project)
+            result = subprocess.run(["bash", "ctx.sh", "hook", "status"], cwd=project, env=self.env,
+                                    capture_output=True, text=True, timeout=20)
+        self.assert_success(result)
+        self.assertIn("Git hooks dir:   Unavailable", result.stdout)
+        self.assertIn("git_sync:", result.stdout)
+
+    def test_uninstall_warns_about_inactive_wrappers_and_preserves_backups(self):
+        self.write_hook(b"#!/bin/sh\nexit 0\n")
+        self.install()
+        hook, backup = self.hook.read_bytes(), self.backup.read_bytes()
+        (self.project / "custom-hooks").mkdir()
+        self.git("config", "core.hooksPath", "custom-hooks")
+        for action in ("status", "uninstall"):
+            result = self.assert_success(self.run_ctx("hook", action))
+            self.assertIn("Inactive ctx-kit hook files at", result.stderr)
+            self.assertIn(str(self.hook.parent), result.stderr)
+        self.assertEqual(self.hook.read_bytes(), hook)
+        self.assertEqual(self.backup.read_bytes(), backup)
+
+    def test_status_reports_inactive_legacy_block_after_a_large_original_hook(self):
+        legacy = b"#!/bin/sh\n" + b"# ordinary fixture comment\n" * 1000 + LEGACY_BLOCK
+        self.write_hook(legacy)
+        (self.project / "local-hooks").mkdir()
+        self.git("config", "core.hooksPath", "local-hooks")
+        status = self.assert_success(self.run_ctx("hook", "status"))
+        self.assertIn("Inactive ctx-kit hook files", status.stderr)
+        self.assertEqual(self.hook.read_bytes(), legacy)
+
+    def test_install_warns_about_shared_config_hidden_by_a_worktree_override(self):
+        linked = self.project / "linked-checkout"
+        self.git("worktree", "add", "--quiet", "--detach", str(linked))
+        hooks = self.project / "local-hooks"
+        hooks.mkdir()
+        self.git("config", "core.hooksPath", str(hooks))
+        self.git("config", "extensions.worktreeConfig", "true")
+        self.git("config", "--worktree", "core.hooksPath", "local-hooks")
+        self.assertEqual(self.git("-C", str(linked), "config", "--get", "core.hooksPath"), str(hooks))
+        result = self.install()
+        self.assertIn("A shared core.hooksPath also resolves to", result.stderr)
+
+    def test_linked_worktree_handoff_and_checkout_local_hooks(self):
+        agents = self.project / "AGENTS.md"
+        agents.unlink()
+        agents.write_text("# Tracked team rules\n")
+        self.git("add", "AGENTS.md")
+        self.git("commit", "--quiet", "-m", "team rules")
+        linked = self.project / "linked-checkout"
+        self.git("worktree", "add", "--quiet", "--detach", str(linked))
+        shutil.copy2(self.script, linked / "ctx.sh")
+
+        def run(*args):
+            return subprocess.run(args, cwd=linked, env=self.env, capture_output=True, text=True, timeout=30)
+
+        rejected = run("bash", "ctx.sh", "init", "--no-agent-links", "--hook", "--no-backfill")
+        self.assertNotEqual(rejected.returncode, 0, rejected.stdout + rejected.stderr)
+        self.assertIn("shared hooks directory", rejected.stderr)
+        self.assertFalse((linked / "ctx.config.json").exists())
+        self.assertFalse((linked / ".gitignore").exists())
+        self.assertFalse(self.hook.exists())
+
+        self.install()
+        main_hook = self.hook.read_bytes()
+        self.assert_success(run("bash", "ctx.sh", "init", "--no-agent-links", "--no-hook", "--no-backfill"))
+        uninstall = self.assert_success(run("bash", "ctx.sh", "hook", "uninstall"))
+        self.assertIn("Shared hooks", uninstall.stderr)
+        self.assertEqual(self.hook.read_bytes(), main_hook)
+        self.assertFalse(json.loads((linked / "ctx.config.json").read_text())["git_sync"]["enabled"])
+        self.assertTrue(json.loads((self.project / "ctx.config.json").read_text())["git_sync"]["enabled"])
+
+        custom = linked / "local hooks"
+        custom.mkdir()
+        self.git("config", "core.hooksPath", "local hooks")
+        shared = self.assert_success(run("bash", "ctx.sh", "hook", "install"))
+        self.assertIn("core.hooksPath is not checkout-specific", shared.stderr)
+        self.git("config", "--unset", "core.hooksPath")
+        self.git("config", "extensions.worktreeConfig", "true")
+        self.assert_success(run("git", "config", "--worktree", "core.hooksPath", "local hooks"))
+        isolated = self.assert_success(run("bash", "ctx.sh", "hook", "install"))
+        self.assertNotIn("core.hooksPath is not checkout-specific", isolated.stderr)
+        self.git("commit", "--quiet", "--allow-empty", "-m", "primary after worktree setup")
+        self.assertEqual(self.read_entries()[-1]["fullCommit"], self.git("rev-parse", "HEAD"))
+        plan = linked / "sample-context/MASTER_PLAN.md"
+        plan.write_text("## Constraints\nKeep AGENTS.md.\n## Current State\nReady.\n"
+                        "## Next Actions\nReview.\n## Verification\nFixture only.\n"
+                        "## Unverified\nOther platforms.\n")
+        (linked / "app.txt").write_text("linked work\n")
+        self.assert_success(run("git", "add", "app.txt"))
+        self.assert_success(run("git", "commit", "--quiet", "-m", "linked commit"))
+        linked_log = linked / "sample-context/work-log/timeline.jsonl"
+        self.assertEqual(json.loads(linked_log.read_text())["fullCommit"],
+                         self.assert_success(run("git", "rev-parse", "HEAD")).stdout.strip())
+        archive = linked / "sample-context/archive/timeline-2020-01.jsonl"
+        archive.parent.mkdir(exist_ok=True)
+        archive.write_bytes(b'{"corrupted":')
+        packet = json.loads(self.assert_success(run("bash", "ctx.sh", "handoff", "--limit", "0", "--json")).stdout)
+        self.assertEqual(packet["status"], "complete")
+        self.assertEqual(packet["sourceScope"], "plan")
+        self.assertEqual(packet["git"]["status"], "available")
+        self.assertFalse(packet["selection"]["logsRead"])
+        self.assertEqual(archive.read_bytes(), b'{"corrupted":')
+        self.assertEqual((linked / "AGENTS.md").read_text(), "# Tracked team rules\n")
+        self.assertEqual(self.hook.read_bytes(), main_hook)
+        self.assertFalse((self.project / "local hooks").exists())
+        self.assert_success(run("bash", "ctx.sh", "hook", "uninstall"))
+        self.assertFalse((custom / "post-commit").exists())
+
     def test_previous_wrappers_reinstall_and_uninstall_with_post_commit(self):
         original = b"#!/bin/sh\nexit 0\n"
         for saved in (False, True):

@@ -14,7 +14,7 @@ bash ctx.sh doctor --json
 bash ctx.sh doctor --help
 ```
 
-The first version has `scope: handoff`. It uses the existing handoff parser for the Constraints, Current State, Next Actions, Verification, and Unverified H2 sections in `MASTER_PLAN.md`, including their supported Korean aliases. JSON provides `schemaVersion: 1`, `snapshotId`, `collectedAt`, `sections`, `warnings`, and `grantsAuthority: false`.
+The diagnosis has `scope: handoff` and `sourceScope: plan`. It uses the existing handoff parser for the Constraints, Current State, Next Actions, Verification, and Unverified H2 sections in `MASTER_PLAN.md`, including their supported Korean aliases. JSON provides `schemaVersion: 1`, `snapshotId`, `collectedAt`, `sections`, `warnings`, and `grantsAuthority: false`.
 
 | Result | Action |
 | --- | --- |
@@ -28,9 +28,25 @@ For a section with content, the source identifies its first block by file hash a
 
 For an existing plan, manually add or organize the required H2 headings while preserving content, decisions, and constraints. Obtain any approval your project rules require for restructuring. `init`/`sync` do not upgrade existing plans to the new template.
 
-A completed diagnosis exits 0 even when sections are missing; automation must inspect JSON `status`. Invalid arguments, corrupt inputs, unsafe paths, lock failures, or unfinished archives exit 1 with stderr and empty stdout. No repair is attempted. The shared reader retains its 20 MiB/20,000-record limits and up to 30-second lock wait, so corrupt logs must also be resolved first.
+A completed diagnosis exits 0 even when sections are missing. Automation must inspect JSON `status`. The command reads the config and `MASTER_PLAN.md` within a combined 20 MiB budget. Invalid arguments, corrupt plan/config inputs, unsafe paths, and unfinished archive transactions exit 1 with stderr and empty stdout. Archive can change the plan as part of a multi-file transaction.
 
-No Git, browser, or model is called. Source documents, settings, logs, and HTML are not changed, but `work-log/.ctx.lock` and its parent directory may be created for locking. Installation, rule links, hooks, worktrees, and freshness are outside this command's scope. `doctor --help` works without configuration or Python.
+The diagnosis skips log reads and the writer lock. It makes no file changes or Git, browser, or model calls. `doctor --help` works without configuration or Python.
+
+<a id="record-plan-head"></a>
+## Record the plan's Git HEAD
+
+After editing `MASTER_PLAN.md`, set its `Last Updated` date and record the checkout you used. If the plan belongs in the project Git history, run the record command after the intended plan commit.
+
+```bash
+bash ctx.sh plan record
+bash ctx.sh handoff --limit 0 --json
+```
+
+`plan record` requires a regular plan file and a Git checkout with an existing commit. It saves the full HEAD, UTC recording time, and plan SHA-256 to `plan-record.json` in the context directory. Keep this metadata file local along with private context. Committing it in the project moves HEAD, so the next comparison will show a difference.
+
+Markdown, JSON, and the HTML handoff show the current `git.head` next to the recorded `git.planRecord.recordedHead`. `headComparison` reports `same`, `different`, `unavailable`, or `format_mismatch`. The separate `planStatus` reports `match`, `changed`, or `missing` for the plan contents. These checks compare commit IDs and file bytes. Use the plan's verification section and current checkout to decide what needs checking. The recording is unsigned local metadata.
+
+A missing or invalid `plan-record.json` appears as `missing` or `invalid`, and the plan sections remain available. The plan record has its own file hash and the document snapshot ID covers the source documents. If a pending archive transaction blocks recording, resolve it using the [archive recovery guide](troubleshooting.md) before retrying.
 
 ## Start a work session
 
@@ -191,11 +207,13 @@ complete means the five sections are **recorded**, not that their claims were ve
 
 Extra logs default to 5 (limit 0–50), ordered by logs search when query is supplied, otherwise by UTC. Original recordText, large integer digits and repeated occurrences remain intact. The default budget is **12,000 Unicode code points for the entire final output**, including LF, notices, sources and warnings; allowed range is 1,000–100,000. Markdown and JSON count their actual serialized sizes separately. ASCII-escaped JSON can use six characters per Korean character. If mandatory output alone exceeds the budget, exit 1 with empty stdout and a required-size explanation on stderr. Additional records form a whole-record prefix, stopping at the first overflow. Later short records never bypass earlier ones. available = selected + omittedByLimit + omittedByBudget.
 
-JSON preserves original values. Markdown displays CRLF as LF, doubles original backslashes, and visibly escapes controls, bidi and surrogates. displayStats counts CRLF/backslashes/other controls in the selected source fields, not JSON escape characters. Warnings have eight fixed code groups, counts, and up to two 160-character examples per group.
+JSON preserves original values. Markdown displays CRLF as LF, doubles original backslashes, and visibly escapes controls, bidi and surrogates. displayStats counts CRLF/backslashes/other controls in the selected source fields, not JSON escape characters. Warning groups show counts and up to two 160-character examples per group.
 
 HTML displays the default text from the same Python builder at generation time. A budget overflow affects only that tab, leaving the viewer usable. Clipboard writes happen only after clicking Copy; rejection or an unavailable API selects the text and offers manual ⌘C/Ctrl+C. Use CLI options to change query, limit or budget; HTML does not rebuild the packet.
 
-These CLI commands do not write HTML or sources. Search never queries Git. Both reuse the shared reader's 20 MiB/20,000-record, UTF-8/JSONL, safe-path, pending-journal and lock checks. Locking may create work-log/.ctx.lock and its parent. Corruption, limit and lock errors exit 1 without partial result output. No browser, server or AI call is needed. Review private details before sharing a full HTML snapshot or handoff.
+`handoff --limit 0` without a query reads only the config and `MASTER_PLAN.md`, and still observes Git separately. It works with malformed or oversized archived logs. In JSON, `sourceScope: plan` identifies this scope and `selection.logsRead: false` means the zero selection counts cover the plan-only run. The plan snapshot ID matches `doctor` for the same inputs. Compare full snapshots separately. An unfinished archive transaction still stops mandatory handoff because it can include a plan rewrite.
+
+Search, view, and handoffs that include a query or a positive limit retain the full reader's 20 MiB/20,000-record, UTF-8/JSONL, safe-path, pending-journal, and lock checks. The lock may create `work-log/.ctx.lock` and its parent. Errors exit 1 without a partial result. Search makes no Git calls. Review private details before sharing a full HTML snapshot or handoff.
 
 
 Use Git observations only in repositories you trust. The reader does not add an ownership-check bypass; failures appear as unavailable. fsmonitor is disabled, but `git status` may run clean/process filters configured by the repository or globally (for example Git LFS). Side effects of those external filters, including file writes, are not blocked. `search` never invokes Git. Direct source immutability does not guarantee that Git filter programs will never run. See [Git filters](https://git-scm.com/docs/gitattributes#_filter) and [ownership checks](https://git-scm.com/docs/git-config#Documentation/git-config.txt-safedirectory).
@@ -299,10 +317,11 @@ Collection does not honor `.gitignore` as a filter and performs no secret or bin
 
 ## Opt in to local Git snapshots and committed logs
 
-Hook installation changes `.gitignore`, `ctx.config.json`, both `.git/hooks/pre-commit` and `.git/hooks/post-commit`, and the context directory. Use it when you want those local changes. A standard project `.git` directory and a usable Git author identity are prerequisites. Check your identity before installation:
+Hook installation changes `.gitignore`, `ctx.config.json`, `pre-commit` and `post-commit` in the effective hooks directory, and the context directory. A usable Git author identity is needed for local snapshots. Check your identity and the effective location before installation.
 
 ```bash
 git var GIT_AUTHOR_IDENT
+bash ctx.sh hook status
 bash ctx.sh hook install
 bash ctx.sh hook status
 ```
@@ -313,7 +332,7 @@ Installation initializes an independent Git repository inside the context direct
 
 New ignore rules are anchored at the project root and escape pattern characters so the configured directory is matched literally. Names containing `%`, backslashes, `*`, `?`, brackets, `#`, `!`, spaces, Unicode, or apostrophes do not become formatting instructions or broader patterns. Installation verifies the new rule with Git before proceeding. A Git exclusion-check error or a context path containing CR/LF line breaks stops installation before enabling integration. Existing `.gitignore` and `.git/info/exclude` rules are preserved; an already ignored directory needs no new rule. Review broad or malformed rules from older installations manually.
 
-Existing hooks are saved as `.git/hooks/pre-commit.ctx-kit-original` and `.git/hooks/post-commit.ctx-kit-original`, preserving bytes, permissions and symlinks. The pre-commit wrapper runs its executable original first with the same working directory, arguments and input. Its failure still blocks the commit. The ctx pre-commit step only reports a missing post-commit installation and returns success. The wrapper bytes from older installations remain recognized.
+Existing hooks are saved beside the wrappers as `pre-commit.ctx-kit-original` and `post-commit.ctx-kit-original`, preserving bytes, permissions and symlinks. The pre-commit wrapper runs its executable original first with the same working directory, arguments and input. Its failure still blocks the commit. The ctx pre-commit step only reports a missing post-commit installation and returns success. The wrapper bytes from older installations remain recognized.
 
 The post-commit wrapper captures the full HEAD commit ID before invoking the executable original post-commit hook. It passes through the original arguments and input, attempts ctx recording even if the original fails, and returns the original hook's exit code. Git has already created the commit at this point.
 
@@ -323,7 +342,7 @@ Under the shared writer lock, both machine writers recover an interrupted archiv
 
 After recording, the hook snapshots context changes in the independent local Git repository, clearing inherited project Git variables and suppressing recursive ctx recording. A failed log write or context snapshot reports its cause and a `backfill` recovery command on stderr. The project commit remains created. Repair the underlying error first, then recover missing records with `backfill`; use a later successful hook or the context repository's normal workflow to snapshot remaining local changes.
 
-Automatic merges made by `git merge` use a separate hook path. Recover their records with `backfill`; `merge --no-commit` followed by `git commit` uses post-commit. `--no-verify` still permits post-commit to run. The installer targets `.git/hooks/pre-commit` and `.git/hooks/post-commit`. A linked worktree with a `.git` file and custom `core.hooksPath` need separate integration. `hook status` warns about these layouts. Review [hook troubleshooting](troubleshooting.md) before relying on automatic execution.
+Automatic merges made by `git merge` use a separate hook path. Recover their records with `backfill`. `merge --no-commit` followed by `git commit` uses post-commit. `--no-verify` still permits post-commit to run. Review [hook path requirements](troubleshooting.md) for linked worktrees and custom paths.
 
 
 To remove the ctx-kit wrapper and disable Git sync:

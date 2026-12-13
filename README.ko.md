@@ -77,7 +77,7 @@ project/
     └── archive/                    완료 작업, 폐기된 결정, 월별 로그
 ```
 
-컨텍스트 디렉터리는 `ctx.config.json`의 `source`로 정합니다. 계획과 결정 파일은 사용자 또는 권한을 받은 에이전트가 편집합니다. `sync`는 링크를 관리하고 계획의 날짜를 갱신하며, 진행 상황을 추론하거나 사용자 규칙 내용을 업그레이드하지 않습니다.
+컨텍스트 디렉터리는 `ctx.config.json`의 `source`로 정합니다. 사용자 또는 권한을 받은 에이전트가 계획·결정 파일과 계획 날짜를 작성합니다. `sync`는 규칙 링크를 관리합니다.
 
 생성된 규칙은 작업을 재개할 때 `bash ctx.sh handoff --limit 0`, 이전 결정이나 작업 이력이 필요할 때 `bash ctx.sh search --query "키워드"`를 사용하도록 안내합니다. 다음 세션에 필요한 결과를 기록하고, 새 `log` 항목은 다시 조회해 확인합니다. 예시는 [사용 흐름](docs/ko/workflows.md)을 참고하세요.
 
@@ -97,7 +97,7 @@ project/
 | --- | --- |
 | `bash ctx.sh init --no-hook --no-backfill` | 없는 컨텍스트 템플릿과 규칙 링크 생성 |
 | `bash ctx.sh status` | 계획 요약과 링크 상태 표시 |
-| `bash ctx.sh sync` | 충돌 검사, 링크 관리, 계획 날짜 갱신 |
+| `bash ctx.sh sync` | 규칙 링크 충돌 확인과 동기화 |
 | `bash ctx.sh list` | 설정된 에이전트 목록 조회 |
 | `bash ctx.sh enable Cursor` / `disable Cursor` | 에이전트 활성화 설정 변경 후 sync 실행 |
 | `bash ctx.sh log --summary "..."` | 작업 단위 기록. `record`도 같은 명령 |
@@ -105,6 +105,7 @@ project/
 | `bash ctx.sh view --open` | 오프라인 컨텍스트 스냅샷 생성 후 브라우저 열기 |
 | `bash ctx.sh search --query "timeout cache"` | 문서·활성/보관 기록 통합 키워드 검색 |
 | `bash ctx.sh handoff --limit 5` | 출처·누락·당시 보고를 구분한 인수인계 출력 |
+| `bash ctx.sh plan record` | 인수인계 비교에 사용할 계획 파일 해시와 Git HEAD 기록 |
 | `bash ctx.sh doctor --json` | 인계 필수 섹션의 누락·구조 모호·중복 진단 |
 | `bash ctx.sh backfill --limit 30` | 최근 Git 커밋을 현재 타임라인으로 가져오기 |
 | `bash ctx.sh archive --keep 30` | 완료 작업, 폐기된 결정, 오래된 로그 보관 |

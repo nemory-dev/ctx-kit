@@ -90,6 +90,49 @@ class HandoffTests(ContextReadCase):
             self.assertEqual(s["selected"], int(limit))
             self.assertEqual(s["available"], s["selected"] + s["omittedByLimit"] + s["omittedByBudget"])
 
+    def test_mandatory_handoff_ignores_old_logs_and_keeps_exact_plan_sources(self):
+        self.complete_plan()
+        full = self.handoff()
+        original = self.handoff("--limit=0")
+        self.assertEqual(original["sourceScope"], "plan")
+        self.assertEqual(original["mandatory"], full["mandatory"])
+        self.assertNotEqual(original["snapshotId"], full["snapshotId"])
+        path = self.write_jsonl("archive/timeline-2020-01.jsonl", [])
+        for corrupt in (b'{"bad":', b'\xff\n', b'{}\n' * 20001):
+            with self.subTest(size=len(corrupt)):
+                path.write_bytes(corrupt)
+                partial = self.handoff("--limit", "0")
+                self.assertEqual(partial["status"], "complete")
+                self.assertEqual(partial["snapshotId"], original["snapshotId"])
+                self.assertEqual(partial["mandatory"], original["mandatory"])
+                self.assertFalse(partial["selection"]["logsRead"])
+                self.assertEqual(partial["records"], [])
+                self.assertIn("logs_not_read", [warning["code"] for warning in partial["warnings"]["byCode"]])
+                for args in (("handoff",), ("handoff", "--limit", "0", "--query", "cache"),
+                             ("search", "--query", "cache"), ("view",)):
+                    result = self.run_ctx(*args)
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertEqual(result.stdout, "")
+                self.assertEqual(path.read_bytes(), corrupt)
+        markdown = self.run_ctx("handoff", "--limit", "0")
+        self.assertEqual(markdown.returncode, 0, markdown.stderr)
+        self.assertIn("로그를 읽거나 집계하지 않았습니다", markdown.stdout)
+
+    def test_mandatory_handoff_rejects_pending_archive_and_corrupt_plan(self):
+        self.complete_plan()
+        self.write_jsonl("work-log/timeline.jsonl", [])
+        journal = self.context / "work-log/.ctx-archive-transaction.json"
+        journal.write_text("{}")
+        pending = self.run_ctx("handoff", "--limit", "0")
+        self.assertEqual(pending.returncode, 1)
+        self.assertIn("Incomplete archive transaction", pending.stderr)
+        self.assertEqual(journal.read_text(), "{}")
+        journal.unlink()
+        (self.context / "MASTER_PLAN.md").write_bytes(b"\xff")
+        invalid = self.run_ctx("handoff", "--limit", "0")
+        self.assertEqual(invalid.returncode, 1)
+        self.assertIn("MASTER_PLAN.md: invalid UTF-8", invalid.stderr)
+
     def test_exact_final_output_budget_and_required_overflow(self):
         self.complete_plan()
         for flags in ((), ("--json",)):
@@ -128,7 +171,7 @@ class HandoffTests(ContextReadCase):
 
     def test_many_warnings_are_counted_but_samples_are_bounded(self):
         self.write_jsonl("work-log/timeline.jsonl", [{}] * 20000)
-        data = self.handoff("--limit", "0")
+        data = self.handoff("--limit", "1")
         self.assertGreaterEqual(data["warnings"]["total"], 20000)
         self.assertLessEqual(len(data["warnings"]["byCode"]), 8)
         for group in data["warnings"]["byCode"]:
@@ -277,13 +320,10 @@ class HandoffTests(ContextReadCase):
     def test_crlf_markdown_budget_uses_display_length_lower_bound(self):
         content = self.complete_plan().replace('\n', '\r\n') + '\r\n' * 6000
         (self.context / 'MASTER_PLAN.md').write_bytes(content.encode('utf-8'))
-        self.assertEqual(self.run_ctx('view').returncode, 0)
-        model = self.read_view_model()
-        ns = self.helpers()
-        snapshot = dict(documents=model['documents'], entries=model['entries'], snapshotId=model['snapshotId'],
-                        sourceLookup={r['path']: r for r in model['sourceManifest'] if r['root'] == 'context'}, collectionFinishedAt=model['collectionFinishedAt'])
-        packet = ns['build_handoff'](snapshot, model['git'], dict(query=None, limit=0))
-        actual_size = len(ns['render_handoff'](packet, 'markdown'))
+        baseline = self.run_ctx('handoff', '--limit', '0', '--max-chars', '100000')
+        self.assertEqual(baseline.returncode, 0, baseline.stderr)
+        actual_size = len(baseline.stdout)
+        packet = self.handoff('--limit', '0')
         self.assertLess(actual_size, sum(len(b['text']) for s in packet['mandatory'] for b in s['blocks']))
         fit = self.run_ctx('handoff', '--limit', '0', '--max-chars', str(actual_size))
         self.assertEqual(fit.returncode, 0, fit.stderr)
