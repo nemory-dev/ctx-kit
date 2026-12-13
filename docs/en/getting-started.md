@@ -64,12 +64,21 @@ Edit these files with your editor:
 
 | File | Replace or add |
 | --- | --- |
-| `sample-context/AGENT_RULES.md` | Project name, phase, stack, and project-specific constraints in Project Context |
-| `sample-context/MASTER_PLAN.md` | Actual Current State and a small set of Next Actions |
+| `sample-context/AGENT_RULES.md` | Project name and project-specific constraints, such as protected files or required checks |
+| `sample-context/MASTER_PLAN.md` | Actual Constraints, Current State, Next Actions, Verification, and Unverified content; explicitly record unknown or untested items |
 | `sample-context/decisions.md` | Project name; record only decisions actually adopted |
 | `sample-context/backlog.md` | Project name and authorized ideas/open questions |
 
-The generated rules are based on [AGENT_RULES.md](../../AGENT_RULES.md). They ask an agent to read context and verify closure; the CLI does not force an AI model to follow those instructions. Start a new agent session and explicitly ask it to read `sample-context/AGENT_RULES.md` and the referenced context files. Confirm its state summary against `MASTER_PLAN.md`.
+Guidance in a new plan is stored in HTML comments. All five required sections remain missing until you write actual content. Locate gaps, edit the plan, and rerun:
+
+```bash
+bash ctx.sh doctor
+bash ctx.sh handoff
+```
+
+`documented` checks section presence and structure only. Accuracy, freshness, test success, and permission to act require separate confirmation. For an existing project, preserve its content and follow the [manual update procedure](workflows.md#diagnose-handoff-documents).
+
+The generated rules are based on [AGENT_RULES.md](../../AGENT_RULES.md). Give the agent a concrete task and its limits. When resuming earlier work in a new session, point the agent to `bash ctx.sh handoff --limit 0`. If the task depends on a past decision or work record, use `bash ctx.sh search --query "keyword"` and check the cited source.
 
 ## 3. Record and read back one work unit
 

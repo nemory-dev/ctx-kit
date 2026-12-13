@@ -4,34 +4,49 @@
 
 Use these workflows after initialization. Examples assume `ctx.sh` is in the project root and `source` is `sample-context/AGENT_RULES.md`. For a `scripts/` installation, use `bash scripts/ctx.sh`; for a custom `source`, replace the context paths below with its parent directory.
 
+## Diagnose handoff documents
+
+Run these commands in an initialized project before handing work over:
+
+```bash
+bash ctx.sh doctor
+bash ctx.sh doctor --json
+bash ctx.sh doctor --help
+```
+
+The first version has `scope: handoff`. It uses the existing handoff parser for the Constraints, Current State, Next Actions, Verification, and Unverified H2 sections in `MASTER_PLAN.md`, including their supported Korean aliases. JSON provides `schemaVersion: 1`, `snapshotId`, `collectedAt`, `sections`, `warnings`, and `grantsAuthority: false`.
+
+| Result | Action |
+| --- | --- |
+| `missing` | Check the indicated H2 and write actual content. Empty bodies and guidance comments remain missing. Explicitly state when checks have not been run. |
+| `ambiguous` | Check heading, list, code, and comment boundaries. Use supported, unindented H2 headings. |
+| `headingCount > 1` | Review repeated headings, including those with empty or comment-only bodies. The diagnostic does not merge or remove them. `blockCount` counts populated blocks. |
+| Top-level `documented` | All five sections have bodies and there are no structure warnings. This does not establish accuracy, freshness, test success, or authority to act. |
+| Top-level `needs_attention` | A section is missing or a structure warning exists. Read each `nextAction` and the warnings. |
+
+For a section with content, the source identifies its first block by file hash and line range. Missing or ambiguous sections have no invented source. Read the original or `handoff --json` for full content and repeated blocks. General placeholders and the truth of natural-language claims are not automatically assessed.
+
+For an existing plan, manually add or organize the required H2 headings while preserving content, decisions, and constraints. Obtain any approval your project rules require for restructuring. `init`/`sync` do not upgrade existing plans to the new template.
+
+A completed diagnosis exits 0 even when sections are missing; automation must inspect JSON `status`. Invalid arguments, corrupt inputs, unsafe paths, lock failures, or unfinished archives exit 1 with stderr and empty stdout. No repair is attempted. The shared reader retains its 20 MiB/20,000-record limits and up to 30-second lock wait, so corrupt logs must also be resolved first.
+
+No Git, browser, or model is called. Source documents, settings, logs, and HTML are not changed, but `work-log/.ctx.lock` and its parent directory may be created for locking. Installation, rule links, hooks, worktrees, and freshness are outside this command's scope. `doctor --help` works without configuration or Python.
+
 ## Start a work session
 
-1. Check the configured links and project summary:
+Tell the agent the task and any limits, such as “review only” or “edit these files only.” Choose the context lookup that fits the task.
 
-   ```bash
-   bash ctx.sh status
-   ```
+- **Resume previous work.** Run `bash ctx.sh handoff --limit 0` to see the recorded constraints, state, next actions, and verification details. If the handoff is incomplete or unavailable, read the relevant sections of `sample-context/MASTER_PLAN.md`. Check the current checkout when the recorded state affects the next step.
+- **Find a past decision or change.** Run `bash ctx.sh search --query "timeout cache"` and read the cited source.
+- **Start a self-contained task.** Use the request and the project files needed for the work.
 
-2. Read the current state, existing decisions, optional historical digest, and backlog in the order specified by your rules:
-
-   ```bash
-   cat sample-context/MASTER_PLAN.md
-   cat sample-context/decisions.md
-   if [ -f sample-context/work-log/timeline-digest.md ]; then
-     cat sample-context/work-log/timeline-digest.md
-   fi
-   cat sample-context/backlog.md
-   ```
-
-3. Tell the agent the concrete task and any limits, such as “review only” or “edit these files only.” Confirm that its context-loaded response reflects the current state and relevant ADRs.
-
-The rule file tells an agent what to read and record. The CLI does not enforce an agent's behavior or automatically retain its model memory. A digest exists only after applicable archived logs have been processed. Read individual archived files when the task needs older details instead of loading the entire archive every session.
+Use `bash ctx.sh status` when checking setup or investigating a rule link.
 
 ## Make authorized changes and close the work unit
 
-Within an authorized task, update only affected Current State and Next Actions in `MASTER_PLAN.md` when those facts change. Leave it unchanged when they do not. Ask before adopting a new technical decision, changing scope or priorities, or adding a backlog item unless that action is already authorized. For an ADR conflict, resolve the conflict with the user before changing the decision.
+Within an authorized task, update affected sections in `MASTER_PLAN.md` when state, next actions, or verification changes. Confirm changes to decisions, scope, priorities, plan structure, or backlog unless already authorized. Resolve any ADR conflict with the user before changing the decision.
 
-After a work unit changes project files, including documentation:
+When a later session will need the outcome:
 
 1. Review the actual diff and run the relevant available checks. State separately what was implemented, verified, committed, or merged.
 2. Apply any authorized context updates.
@@ -53,7 +68,7 @@ After a work unit changes project files, including documentation:
 
 An existing `timeline.jsonl` or an unrelated row does not verify this work unit. If recording or readback fails, report it as failed or unverified. Inspect for an existing entry before retrying: a later step can fail after the entry was written. Do not edit the JSONL directly to bypass the CLI. See [storage and logging failures](troubleshooting.md).
 
-Read-only reviews need no context edits or work-log entry. Explicit no-logging or allowed-file restrictions take precedence; report skipped closure steps without extending the allowed scope.
+Read-only reviews need no context edits or work-log entry. Follow the user's no-logging and allowed-file limits.
 
 ### Log options
 
@@ -328,7 +343,7 @@ After replacing `ctx.sh`, run `bash ctx.sh hook install` for installations using
 
 Keep a recoverable copy of your existing configuration and context, including customized rules. Obtain the new `ctx.sh` from a reviewed repository revision and replace the script at its current location. Preserve `ctx.config.json` and the directory selected by `source`.
 
-Compare that revision's root `AGENT_RULES.md` with your configured source file and merge relevant protocol changes into your customized rules. Adapt `sample-context/` references to your configured directory and `bash ctx.sh` examples to `bash scripts/ctx.sh` when applicable. Re-running `init` preserves existing context files; it does not upgrade their customized content.
+To adopt the shorter rules, compare that revision's root `AGENT_RULES.md` with your configured source file. Replace the old startup reading sequence with the on-demand lookup guidance and remove the fixed opening and closing responses. Keep your project-specific rules. Adapt `sample-context/` references to your configured directory and `bash ctx.sh` examples to `bash scripts/ctx.sh` when applicable. Re-running `init` preserves existing rule content.
 
 Verify the result:
 

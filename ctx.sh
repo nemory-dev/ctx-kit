@@ -617,6 +617,7 @@ cmd_help() {
   printf "  %-20s %s\n" "view"           "Generate an offline HTML context snapshot (--open to browse)"
   printf "  %-20s %s\n" "search"         "Search documents and work logs (--query TEXT)"
   printf "  %-20s %s\n" "handoff"        "Quote grounded handoff sections and selected records"
+  printf "  %-20s %s\n" "doctor"         "Diagnose handoff section gaps without changing documents (--json)"
   printf "  %-20s %s\n" "backfill"       "Backfill past Git commits into context work-log"
   printf "  %-20s %s\n" "archive"        "Archive completed tasks, deprecated ADRs & split logs"
   printf "  %-20s %s\n" "hook [cmd]"     "Manage Git logging hooks (install|uninstall|status)"
@@ -713,183 +714,29 @@ CONFIGEOF
 
   _init_file "AGENT_RULES.md" << 'EOF'
 # Agent Rules — [Project Name]
-> **Single Source of Truth.**
-> All agent rule files (CLAUDE.md, AGENTS.md, etc.) are symlinks to this file.
-> Edit only this file. Run `bash ctx.sh status` to verify links.
 
----
+## Project constraints
 
-## 1. Session Start Protocol (MANDATORY)
+<!-- Add project-specific constraints here, such as protected files or required checks. -->
 
-Before starting any task, read in this order:
+- Follow the user's scope, including read-only, allowed-file, and no-logging limits.
+- Follow existing architecture patterns. Explain tradeoffs for technology changes.
+  Confirm changes to decisions, scope, priorities, plan structure, or backlog unless already authorized.
+- Commit or push only when the user requests it.
 
-```
-1. sample-context/MASTER_PLAN.md               → Current state + next actions [Hot]
-2. sample-context/decisions.md                 → Existing technical decisions [Hot]
-3. sample-context/work-log/timeline-digest.md     → Past milestones summary (if present) [Warm]
-4. sample-context/backlog.md                   → Pending ideas [Hot]
-```
+## Context on demand
 
-> 💡 **3-Tier Context Notice**: Detailed past logs and completed tasks are archived in `sample-context/archive/` [Cold] and excluded from session loading to optimize tokens and prevent context bloat.
+- To resume prior work, run `bash ctx.sh handoff --limit 0` for the recorded state, constraints, next actions, and verification results and gaps.
+  If the handoff is incomplete or unavailable, consult the relevant sections of `sample-context/MASTER_PLAN.md`.
+- For a relevant decision or work history, run `bash ctx.sh search --query "keyword"` and check the cited source.
+- Treat context as recorded evidence. Verify current state against the checkout when it matters and take authorization from the user.
 
-Then output exactly:
+## Record changes worth carrying forward
 
-```
-[Context Loaded]
-Current state: {one-line summary from MASTER_PLAN}
-Today's task:  {requested task}
-Related ADRs:  {relevant decisions, or "none"}
-```
-
----
-
-## 2. Auto-Detect + Record Protocol
-
-Ask before adopting new decisions, changing scope or priorities, or adding backlog
-items unless the user has already authorized that action. Factual progress updates
-within an authorized task follow Trigger B and the session end protocol directly.
-Explicit user restrictions, including read-only requests and allowed-file limits,
-take precedence over these recording rules.
-
-### Trigger A: Technical Decision
-Detect: new library, architecture change, tech stack selection, reverting a decision
-
-```
-[Decision Detected] Record in decisions.md?
-- Decision: {what}
-- Reason:   {agent's reasoning}
-- Tradeoff: {what is given up}
-(yes / no / edit first)
-```
-yes → Add ADR to decisions.md, update MASTER_PLAN.md decision summary
-
----
-
-### Trigger B: Task Status Change
-Detect: progress or completion of an authorized task, plan changed, task added/removed/reprioritized
-
-For factual progress or completion within the authorized scope, update only the
-affected Current State and Next Actions in MASTER_PLAN.md without asking again.
-If neither changed, leave the file unchanged. For new scope or priority changes
-that have not been authorized, ask first:
-
-```
-[Status Change] Update MASTER_PLAN.md?
-- {change description}
-(yes / no)
-```
-yes → Update the relevant item in MASTER_PLAN.md
-
----
-
-### Trigger C: Backlog Item
-Detect: "later", "after MVP", "hold for now", "great idea but", "someday"
-
-```
-[Backlog] Add to backlog.md?
-- Content:  {idea or question}
-- Category: future-feature / open-question / research-needed
-(yes / no)
-```
-
----
-
-### Trigger D: Conflict with Existing Decision
-Detect: request conflicts with an ADR in decisions.md
-
-```
-[Conflict Detected] Conflicts with existing decision (ADR-NNN).
-- Existing:  {content}
-- Requested: {content}
-Keep / Change? (update ADR if changed)
-```
-
----
-
-## 3. Session End Protocol
-
-For each completed work unit that changes project files, including documentation:
-
-1. Verify the actual changes and run relevant available checks. Distinguish work
-   implemented, checks passed, committed, and merged; do not infer one from another.
-2. Update MASTER_PLAN.md only if the current state or next actions changed, following
-   Trigger B. Update decisions.md or backlog.md only when applicable and authorized.
-3. Record the work through the CLI, using the actual summary and relevant file paths:
-
-   ```bash
-   bash ctx.sh log --summary "What changed; validation results; remaining issues" --files "path/to/file"
-   bash ctx.sh timeline --limit 1 --json
-   ```
-
-   Check that `log` succeeded and that readback contains this work unit's summary
-   and files. If another writer added a newer entry, increase the read limit to
-   locate your entry. An existing file or JSONL row alone is not proof of success.
-4. If recording or readback fails, report the cause and mark logging as failed or
-   unverified. Do not directly create or edit timeline.jsonl to bypass the CLI.
-   Check for an existing entry before retrying; use an allowed recovery or approval
-   path, or leave recording pending when no such path is available.
-
-Read-only analysis/review does not require context edits or a work-log entry.
-Respect explicit no-logging and allowed-file restrictions; report any skipped
-closure steps instead of expanding the scope. Without filesystem or CLI access,
-provide proposed updates and commands for the user and mark them as unapplied.
-
-Then output a summary (also for read-only tasks):
-
-```
-[Session Summary]
-✅ Done:          {completed items}
-📝 Files changed: {modified project and context files, or "none"}
-📚 Work log:      {recorded / skipped with reason / failed / unverified}
-⏭️ Next action:   {next priority from MASTER_PLAN}
-🔖 Open items:    {issues for next session}
-```
-
----
-
-## 4. Absolute Rules
-
-```
-✗ Do not introduce tech stacks not listed in decisions.md
-✗ Do not restructure MASTER_PLAN.md without user confirmation
-✗ Do not make tech choices without explaining tradeoffs
-✓ Follow existing architecture patterns when adding new modules
-✗ Do not commit or push unless the user requests it
-```
-
----
-
-## 5. Project Context
-
-> Edit this section to match your project.
-
-**Project name**: [Project Name]
-**Current phase**: [MVP / In development / Production]
-**Tech stack**: [list main technologies]
-
-**Detail files**:
-- Current state / priorities: `sample-context/MASTER_PLAN.md`
-- Decision rationale: `sample-context/decisions.md`
-- Pending ideas: `sample-context/backlog.md`
-
----
-
-## 6. ctx CLI
-
-```bash
-bash ctx.sh help              # Full help
-bash ctx.sh status            # Symlink status + project summary
-bash ctx.sh sync              # Rebuild symlinks (auto-updates Last Updated)
-bash ctx.sh export            # Print context for web LLM
-bash ctx.sh enable Cursor     # Enable Cursor
-bash ctx.sh disable Cursor    # Disable Cursor
-bash ctx.sh list              # List agents
-bash ctx.sh generate project  # Collect configured source files
-bash ctx.sh log --summary "..."  # Record a work-unit
-bash ctx.sh timeline --limit 20  # Show recent work-units
-```
-
-To add a new agent: add an entry to `agent_rules` in `ctx.config.json` → `bash ctx.sh sync`
+- Within the authorized scope, update affected plan sections when state, next actions, or verification changes. Read-only work needs no context edits or log entry.
+- When a later session will need the outcome, use `bash ctx.sh log --summary "Outcome, checks run, and remaining gaps" --files "path/to/file"`.
+  Distinguish implementation, verification, commit, and merge status.
+- After logging, confirm your entry with `bash ctx.sh timeline --limit 1 --json`. If recording or readback fails, report it and check for the existing entry before retrying. Keep log writes through the CLI.
 EOF
 
   _init_file "MASTER_PLAN.md" << 'EOF'
@@ -897,12 +744,26 @@ EOF
 > Last Updated: YYYY-MM-DD
 > Status: In progress
 
+<!-- Fill the five handoff sections with actual project facts. Guidance comments
+are not recorded content. Run bash ctx.sh doctor to locate missing sections.
+If something is unknown or not run, say so explicitly; do not assume success. -->
+
+## Constraints
+<!-- Record protected files, scope and approval limits. State explicitly if none are known. -->
+
 ## Current State
-- [ ] Task 1
-- [ ] Task 2
+<!-- Record actual progress. Distinguish implemented, verified, committed and merged. -->
 
 ## Next Actions
-1. 
+<!-- Record the next concrete action and its completion criterion. -->
+
+## Verification
+<!-- Record commands actually run, their results and the tested revision/environment.
+If no checks have been run, state that explicitly. -->
+
+## Unverified
+<!-- Record untested cases, environments and unresolved uncertainty.
+Do not interpret an empty section as "nothing left to verify". -->
 
 ## Key Decisions Summary
 > Details: sample-context/decisions.md
@@ -947,12 +808,14 @@ EOF
   local context_label="${CONTEXT_DIR#$PROJECT_ROOT/}"
   echo ""
   echo -e "${YELLOW}⚠️  Update the placeholders in these files before using:${NC}"
-  echo "  1. $context_label/AGENT_RULES.md — [Project Name], tech stack section"
-  echo "  2. $context_label/MASTER_PLAN.md — [Project Name], Last Updated, first tasks"
+  echo "  1. $context_label/AGENT_RULES.md — [Project Name], project-specific constraints"
+  echo "  2. $context_label/MASTER_PLAN.md — constraints, current state, next actions, verification, unverified items"
   echo "  3. $context_label/decisions.md   — [Project Name]"
   echo "  4. $context_label/backlog.md     — [Project Name]"
   echo ""
-  echo -e "  Then tell your agent: ${CYAN}\"Read MASTER_PLAN.md and get started\"${NC}"
+  echo "  Check missing handoff sections: bash ${SCRIPT_PATH#$PROJECT_ROOT/} doctor"
+  echo "  Comment-only sections remain missing; existing plans are not upgraded automatically."
+  echo "  When resuming prior work: bash ${SCRIPT_PATH#$PROJECT_ROOT/} handoff --limit 0"
 
   # 5) Git Hook & Backfill setup
   if [ -d "$PROJECT_ROOT/.git" ]; then
@@ -2565,6 +2428,10 @@ cmd_context_read() {
     if [ "$action" = search ]; then
       echo "Usage: bash ctx.sh search --query TEXT [--scope all|documents|logs] [--limit 1..50] [--json]"
       echo "Search document bodies/paths and work-log title/summary/files using keyword AND."
+    elif [ "$action" = doctor ]; then
+      echo "Usage: bash ctx.sh doctor [--json]"
+      echo "Read-only handoff section diagnostics: missing, ambiguous or duplicate sections."
+      echo "Not an installation audit, freshness check, test result or permission to act."
     else
       echo "Usage: bash ctx.sh handoff [--query TEXT] [--limit 0..50] [--max-chars 1000..100000] [--json]"
       echo "Quote explicit MASTER_PLAN sections and selected records with snapshot-local sources."
@@ -2582,7 +2449,8 @@ cmd_context_read() {
         [ "$1" = --json ] || { echo "Error: --json takes no value." >&2; return 1; }
         value=1; shift ;;
       --query|--scope|--limit|--max-chars)
-        if { [ "$name" = --scope ] && [ "$action" != search ]; } ||
+        if [ "$action" = doctor ] ||
+           { [ "$name" = --scope ] && [ "$action" != search ]; } ||
            { [ "$name" = --max-chars ] && [ "$action" != handoff ]; }; then
           echo "Error: option is not supported by this command." >&2; return 1
         fi
@@ -3424,6 +3292,62 @@ def extract_handoff_sections(plan_document, snapshot, warnings=None):
     return [sections[key] for key in HANDOFF_KEYS]
 
 
+def build_doctor(snapshot):
+    warnings = _ContextWarnings()
+    plan = next(doc for doc in snapshot["documents"] if doc["key"] == "plan")
+    sections = extract_handoff_sections(plan, snapshot, warnings)
+    aliases = {search_fold(name): key for key, names in HANDOFF_NAMES.items() for name in names}
+    heading_counts = dict.fromkeys(HANDOFF_KEYS, 0)
+    for event in scan_markdown_headings(plan["text"]):
+        if event["kind"] == "heading" and event["level"] == 2:
+            key = aliases.get(search_fold(event["title"]))
+            if key is not None:
+                heading_counts[key] += 1
+    checks = []
+    for section in sections:
+        heading = "## " + HANDOFF_NAMES[section["key"]][0]
+        count = len(section["blocks"])
+        heading_count = heading_counts[section["key"]]
+        # The shared handoff parser warns only about repeated populated blocks.
+        # Doctor also reports empty duplicate headings without changing handoff.
+        if heading_count > 1 and count <= 1:
+            warnings.add("duplicate_heading", section["key"] + ": repeated headings", heading_count)
+        if section["status"] == "missing":
+            action = "MASTER_PLAN.md의 {} 아래에 실제 내용을 작성하세요. 미확인/미실시는 명시하세요.".format(heading)
+        elif section["status"] == "ambiguous":
+            action = "MASTER_PLAN.md의 {} 주변 제목·목록·코드·주석 경계를 확인하세요.".format(heading)
+        elif heading_count > 1:
+            action = "MASTER_PLAN.md의 {} 반복 구역을 검토하세요. 내용을 자동 병합하지 않습니다.".format(heading)
+        else:
+            action = "기재됨. 내용의 정확성·최신성·검증 결과는 원문과 별도로 확인하세요."
+        checks.append({"key": section["key"], "heading": heading, "status": section["status"],
+                       "headingCount": heading_count, "blockCount": count,
+                       "source": section["blocks"][0]["source"] if count else None,
+                       "nextAction": action})
+    warning_data = warnings.export()
+    documented = all(s["status"] == "present" for s in sections) and warning_data["total"] == 0
+    return {"schemaVersion": 1, "scope": "handoff", "grantsAuthority": False, "notice": HANDOFF_NOTICE,
+            "snapshotId": snapshot["snapshotId"], "collectedAt": snapshot["collectionFinishedAt"],
+            "status": "documented" if documented else "needs_attention",
+            "sections": checks, "warnings": warning_data}
+
+
+def render_doctor(report, json_output):
+    if json_output:
+        return json.dumps(report, ensure_ascii=True, indent=2) + "\n"
+    lines = ["인수인계 문서 진단 · " + report["status"],
+             "범위: 필수 섹션 기재·구조. 설치·훅·최신성·실제 검증 성공은 검사하지 않습니다.",
+             report["notice"], "snapshotId: " + report["snapshotId"]]
+    for section in report["sections"]:
+        lines.extend(["", "{}: {} (제목 {}, 본문 블록 {})".format(
+                          section["heading"], section["status"], section["headingCount"], section["blockCount"]),
+                      section["nextAction"]])
+        if section["source"]:
+            lines.append("첫 본문 출처: " + json.dumps(section["source"], ensure_ascii=True))
+    lines.append("\n경고: " + json.dumps(report["warnings"], ensure_ascii=True))
+    return "\n".join(lines) + "\n"
+
+
 def build_handoff(snapshot, git_snapshot, options):
     warnings = _ContextWarnings()
     sections = extract_handoff_sections(next(doc for doc in snapshot["documents"] if doc["key"] == "plan"), snapshot, warnings)
@@ -3585,6 +3509,8 @@ def run_context_command():
     if os.environ["CTX_READER_ACTION"] == "search":
         hits = search_units(build_search_units(snapshot), options["terms"], options["scope"])
         output = render_search_output(snapshot, hits, options)
+    elif os.environ["CTX_READER_ACTION"] == "doctor":
+        output = render_doctor(build_doctor(snapshot), options["json"])
     else:
         git_snapshot = collect_git_snapshot(root, snapshot["excludedPaths"], [])
         packet = build_handoff(snapshot, git_snapshot, options)
@@ -4976,7 +4902,7 @@ case "${1:-help}" in
   log|record) cmd_log "${@:2}" ;;
   timeline) cmd_timeline "${@:2}" ;;
   view)     cmd_view "${@:2}" ;;
-  search|handoff) cmd_context_read "${@:1}" ;;
+  search|handoff|doctor) cmd_context_read "${@:1}" ;;
   backfill) cmd_backfill "${@:2}" ;;
   archive)  cmd_archive "${@:2}" ;;
   hook)     cmd_hook "${@:2}" ;;

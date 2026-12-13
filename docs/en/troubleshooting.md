@@ -43,6 +43,12 @@ For an installed Python outside `PATH`, add its executable's directory in the sh
 
 The standalone Python examples below use `python3`; substitute your passing `python` or `py -3` command if needed. The regression suite is verified on macOS with Bash 3.2 and Python 3.11.8; actual Windows execution has not been verified here. CI runs with Python 3.11 on Linux and macOS. The Python 3.7 baseline is not a claim that the suite was run on every later version.
 
+## doctor reports needs_attention
+
+Inspect `sections[].nextAction` in `bash ctx.sh doctor --json`. Guidance comments in new templates are not actual content, so initial missing-section results are expected. For an existing plan, manually add the required H2 headings and record actual facts or explicitly unknown/untested items. Do not overwrite the original with a new template. See [actions for each diagnostic result](workflows.md#diagnose-handoff-documents).
+
+Exit 0 means the diagnostic ran, not that work is ready to proceed. Even `documented` describes section structure only. For `Unknown command: doctor`, check whether your copied `ctx.sh` predates this feature and use the CLI and documentation from the same revision. Follow the relevant recovery procedure for corrupt inputs, locks, or unfinished archives; `doctor` does not repair them.
+
 ## CLI input errors
 
 An unknown command returns a nonzero status and prints help. Unknown options for `init`, `export`, and `log` (including `record`) also fail; an option typo is not recorded as work-log text. Positional log summaries still work. For summary text starting with a hyphen, use `bash ctx.sh log --summary "--literal summary"`.

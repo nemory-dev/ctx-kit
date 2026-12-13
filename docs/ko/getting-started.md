@@ -64,12 +64,21 @@ bash ctx.sh list
 
 | 파일 | 바꾸거나 추가할 내용 |
 | --- | --- |
-| `sample-context/AGENT_RULES.md` | Project Context의 프로젝트명, 단계, 기술 스택, 프로젝트별 제약 |
-| `sample-context/MASTER_PLAN.md` | 실제 Current State와 적은 수의 Next Actions |
+| `sample-context/AGENT_RULES.md` | 프로젝트명과 프로젝트별 제약. 예를 들어 보호할 파일이나 필수 검증 명령 |
+| `sample-context/MASTER_PLAN.md` | Constraints, Current State, Next Actions, Verification, Unverified의 실제 내용. 미실시·미확인은 명시 |
 | `sample-context/decisions.md` | 프로젝트명. 실제로 채택한 결정만 기록 |
 | `sample-context/backlog.md` | 프로젝트명과 기록이 허용된 아이디어·열린 질문 |
 
-생성 규칙의 기준은 [AGENT_RULES.md](../../AGENT_RULES.md)입니다. 컨텍스트 읽기와 종료 검증을 에이전트에 지시하지만, CLI가 AI 모델의 준수를 강제하지는 않습니다. 새 에이전트 세션을 열고 `sample-context/AGENT_RULES.md`와 그 안에 연결된 컨텍스트 파일을 읽도록 명시하세요. 요약한 상태가 `MASTER_PLAN.md`와 맞는지 확인합니다.
+새 계획의 작성 안내는 HTML 주석입니다. 실제 내용을 쓰기 전에는 다섯 필수 섹션이 모두 미기록으로 진단됩니다. 다음 명령으로 빠진 위치를 확인하고 수정 후 다시 실행하세요.
+
+```bash
+bash ctx.sh doctor
+bash ctx.sh handoff
+```
+
+`documented`는 섹션 기재·구조만 확인한 결과입니다. 내용의 정확성, 최신성, 테스트 성공이나 작업 승인은 따로 확인해야 합니다. 기존 프로젝트는 원문을 보존한 채 [수동 보완 절차](workflows.md#인수인계-문서-진단하기)를 따릅니다.
+
+생성 규칙의 기준은 [AGENT_RULES.md](../../AGENT_RULES.md)입니다. 에이전트에 구체적인 작업과 허용 범위를 전달하세요. 새 세션에서 이전 작업을 이어갈 때는 `bash ctx.sh handoff --limit 0`을 안내하세요. 이전 결정이나 작업 이력이 필요한 경우 `bash ctx.sh search --query "키워드"`로 찾고 출처를 확인합니다.
 
 ## 3. 작업 하나를 기록하고 다시 읽기
 

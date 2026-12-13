@@ -43,6 +43,12 @@ bash --version
 
 아래 독립적인 Python 예제는 `python3`를 사용하므로 필요하면 통과한 `python`이나 `py -3` 명령으로 바꾸세요. 회귀 테스트는 macOS의 Bash 3.2, Python 3.11.8 환경에서 검증하며, 여기서 실제 Windows 실행을 검증하지는 않았습니다. CI는 Linux와 macOS에서 Python 3.11로 실행합니다. Python 3.7 기준이 이후 모든 버전에서 테스트했다는 뜻은 아닙니다.
 
+## doctor가 needs_attention을 표시할 때
+
+`bash ctx.sh doctor --json`의 `sections[].nextAction`을 확인하세요. 새 템플릿의 주석은 실제 내용으로 집계되지 않으므로 최초 실행의 누락은 정상입니다. 기존 계획에는 필요한 H2를 수동으로 추가하고 실제 내용 또는 미확인·미실시 사실을 적습니다. 원문을 새 템플릿으로 덮어쓰지 마세요. [진단 결과별 조치](workflows.md#인수인계-문서-진단하기)를 참고하세요.
+
+종료 0은 진단 실행 성공이며 작업 준비 완료가 아닙니다. `documented`도 섹션 구조 결과만 뜻합니다. `Unknown command: doctor`라면 설치된 `ctx.sh`가 이 기능보다 이전 버전인지 확인하고 같은 revision의 CLI와 안내를 사용하세요. 입력 손상·잠금·archive 오류는 해당 복구 절차를 따릅니다. `doctor`는 자동 복구하지 않습니다.
+
 ## CLI 입력 오류
 
 알 수 없는 명령은 0이 아닌 코드로 종료하며 도움말을 출력합니다. `init`, `export`, `log`(`record` 포함)의 알 수 없는 옵션도 실패합니다. 옵션 오타를 작업 로그 내용으로 저장하지 않습니다. 위치 인자 방식의 로그 요약은 계속 지원합니다. 하이픈으로 시작하는 요약은 `bash ctx.sh log --summary "--literal summary"`처럼 명시하세요.
