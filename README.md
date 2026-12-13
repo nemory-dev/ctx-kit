@@ -45,7 +45,7 @@ bash ctx.sh log --summary "Initialized ctx-kit demo; checked rule links" --files
 bash ctx.sh timeline --limit 1 --json
 ```
 
-The entry contains that summary and those file paths. Edit the generated project-name, stack, current-state, and next-action placeholders before using the context with an agent.
+The entry contains that summary and those file paths. Set the project name and project-specific constraints in the generated rules, and record the current state and next actions in the plan.
 
 Browse the plan, documents, and active plus archived work records in one offline HTML file:
 
@@ -56,6 +56,8 @@ bash ctx.sh view --open
 The default output is `<context>/generated/view.html`. Run the command again after source changes: browser refresh only reloads the saved snapshot. The HTML includes full records; review private details before sharing. See the [viewer workflow](docs/en/workflows.md#browse-an-offline-context-snapshot).
 
 Use `bash ctx.sh search --query "timeout cache"` to find documents and records together, or `bash ctx.sh handoff` to quote evidence for resuming work. Both are also available as HTML tabs. See [search and handoff](docs/en/workflows.md#unified-search-and-grounded-handoff).
+
+Fill in the Constraints, Current State, Next Actions, Verification, and Unverified sections of `MASTER_PLAN.md`, then run `bash ctx.sh doctor` to locate gaps. Guidance comments in a new template do not count as recorded content. Existing documents are not upgraded automatically. See [handoff diagnostics](docs/en/workflows.md#diagnose-handoff-documents).
 
 ## How the context fits together
 
@@ -75,9 +77,9 @@ project/
     └── archive/                    completed tasks, retired decisions, monthly logs
 ```
 
-The context directory comes from `source` in `ctx.config.json`. Plan and decision files are edited by you or an authorized agent. `sync` maintains links and refreshes the plan date; it does not infer progress or upgrade customized rule content.
+The context directory comes from `source` in `ctx.config.json`. You or an authorized agent edit plan and decision files and maintain the plan date. `sync` manages rule links.
 
-The rules ask agents to read current context at session start, update affected context after authorized changes, and verify their `log` entry at closure. These are instructions, not automatic enforcement. The [workflow guide](docs/en/workflows.md) covers the sequence and what the Git hook actually records.
+The generated rules point agents to `bash ctx.sh handoff --limit 0` when resuming work and `bash ctx.sh search --query "keyword"` when a task needs past decisions or work history. Record outcomes that a later session will need and verify each new `log` entry. See the [workflow guide](docs/en/workflows.md) for examples.
 
 ## Storage and sharing
 
@@ -95,7 +97,7 @@ Run commands from the project root. If installed under `scripts/`, use `bash scr
 | --- | --- |
 | `bash ctx.sh init --no-hook --no-backfill` | Create missing context templates and rule links |
 | `bash ctx.sh status` | Display the plan summary and link status |
-| `bash ctx.sh sync` | Check conflicts, maintain links, and refresh the plan date |
+| `bash ctx.sh sync` | Check rule-link conflicts and update links |
 | `bash ctx.sh list` | List configured agents |
 | `bash ctx.sh enable Cursor` / `disable Cursor` | Change an agent setting and run sync |
 | `bash ctx.sh log --summary "..."` | Record a work unit; `record` is an alias |
@@ -103,6 +105,8 @@ Run commands from the project root. If installed under `scripts/`, use `bash scr
 | `bash ctx.sh view --open` | Generate an offline context snapshot and open it in a browser |
 | `bash ctx.sh search --query "timeout cache"` | Search documents and active/archived work records |
 | `bash ctx.sh handoff --limit 5` | Quote handoff evidence with missing sections and historical reports labeled |
+| `bash ctx.sh plan record` | Record the plan fingerprint and Git HEAD for handoff comparison |
+| `bash ctx.sh doctor --json` | Diagnose missing, ambiguous, or repeated handoff sections |
 | `bash ctx.sh backfill --limit 30` | Import recent Git commits into the active timeline |
 | `bash ctx.sh archive --keep 30` | Archive completed tasks, retired decisions, and older logs |
 | `bash ctx.sh export` | Print selected context for review and manual sharing |

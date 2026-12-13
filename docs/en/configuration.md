@@ -162,17 +162,14 @@ bash ctx.sh status
 `sync` applies these rules:
 
 - The source file must exist. An enabled target cannot be the source itself.
-- It checks all enabled destinations for conflicts before changing links or the plan's `Last Updated` field. A regular file, directory, or symlink that does not resolve to the configured source causes failure and is preserved.
+- It checks all enabled destinations for conflicts before changing links. A regular file, directory, or symlink that does not resolve to the configured source causes failure and is preserved.
 - It creates missing enabled links using relative targets. Existing symlinks resolving to the source are accepted and left in place; `sync` does not replace their link text or upgrade document contents.
 - If multiple rows use the same path, the link stays while at least one row is enabled. With the defaults, disabling Codex alone keeps `AGENTS.md` for Antigravity.
 - When every row for a path is disabled, it removes a symlink resolving to the current source, except a link needed in the source's or an enabled rule link's resolution chain. It preserves disabled regular files and unrelated or broken unmanaged links.
-- After conflict checks pass, it updates the `> Last Updated:` line in the context's `MASTER_PLAN.md`, when that file and line exist.
 
-The date update writes to a unique temporary file in the context directory, then atomically replaces the regular `MASTER_PLAN.md`, preserving its permissions. Existing `MASTER_PLAN.md.bak` files, symlinks, and directories are left untouched. A write or replacement failure returns a nonzero status before changing agent links, preserves the existing plan and backups, and removes only this update's temporary file. A symlinked plan, including a broken link, is refused without changing the link or its target.
+Update `Last Updated` when editing the plan. Use [`plan record`](workflows.md#record-plan-head) to capture the current HEAD and the plan fingerprint for handoff.
 
-If this update fails, check the reported path, available space, and the context directory's write permissions, then retry `bash ctx.sh sync`. For a symlinked plan, preserve the link and target while deciding how to provide a regular `MASTER_PLAN.md`.
-
-There is no `force`, `import`, or `doctor` command. Resolve conflicts by reviewing and backing up existing instructions, then choosing a non-conflicting target or intentionally reconciling the files. Follow [Troubleshooting](troubleshooting.md) for concrete steps.
+To keep existing instruction files during setup, run `init --no-agent-links`. Resolve link conflicts manually before using `sync`. The `doctor` command diagnoses [handoff plan sections](workflows.md), while `status` reports configuration and links.
 
 ## Source-bundle collection
 

@@ -43,6 +43,12 @@ bash --version
 
 아래 독립적인 Python 예제는 `python3`를 사용하므로 필요하면 통과한 `python`이나 `py -3` 명령으로 바꾸세요. 회귀 테스트는 macOS의 Bash 3.2, Python 3.11.8 환경에서 검증하며, 여기서 실제 Windows 실행을 검증하지는 않았습니다. CI는 Linux와 macOS에서 Python 3.11로 실행합니다. Python 3.7 기준이 이후 모든 버전에서 테스트했다는 뜻은 아닙니다.
 
+## doctor가 needs_attention을 표시할 때
+
+`bash ctx.sh doctor --json`의 `sections[].nextAction`을 확인하세요. 새 템플릿의 주석은 실제 내용으로 집계되지 않으므로 최초 실행의 누락은 정상입니다. 기존 계획에는 필요한 H2를 수동으로 추가하고 실제 내용 또는 미확인·미실시 사실을 적습니다. 원문을 새 템플릿으로 덮어쓰지 마세요. [진단 결과별 조치](workflows.md#인수인계-문서-진단하기)를 참고하세요.
+
+종료 0은 진단 실행 성공이며 작업 준비 완료가 아닙니다. `documented`도 섹션 구조 결과만 뜻합니다. `Unknown command: doctor`라면 설치된 `ctx.sh`가 이 기능보다 이전 버전인지 확인하고 같은 revision의 CLI와 안내를 사용하세요. 입력 손상·잠금·archive 오류는 해당 복구 절차를 따릅니다. `doctor`는 자동 복구하지 않습니다.
+
 ## CLI 입력 오류
 
 알 수 없는 명령은 0이 아닌 코드로 종료하며 도움말을 출력합니다. `init`, `export`, `log`(`record` 포함)의 알 수 없는 옵션도 실패합니다. 옵션 오타를 작업 로그 내용으로 저장하지 않습니다. 위치 인자 방식의 로그 요약은 계속 지원합니다. 하이픈으로 시작하는 요약은 `bash ctx.sh log --summary "--literal summary"`처럼 명시하세요.
@@ -83,7 +89,7 @@ bash ctx.sh hook status
 
 ## 규칙 파일 충돌, 누락, 잘못된 링크
 
-`Conflict: ... already exists and is not a ctx-managed symlink`는 기존 일반 파일, 디렉터리, 다른 원본을 향하는 링크, 관련 없는 끊어진 링크를 보호하는 오류입니다. `sync`는 링크나 계획의 날짜를 바꾸기 전에 활성 대상 전체의 충돌을 확인합니다. 첫 `init`은 이 충돌을 만나기 전에 템플릿을 일부 생성했을 수 있습니다.
+`Conflict: ... already exists and is not a ctx-managed symlink`는 기존 일반 파일, 디렉터리, 다른 원본을 향하는 링크, 관련 없는 끊어진 링크를 보호하는 오류입니다. `sync`는 링크를 바꾸기 전에 활성 대상 전체의 충돌을 확인합니다. 첫 `init`은 이 충돌을 만나기 전에 템플릿을 일부 생성했을 수 있습니다.
 
 변경 전에 설정한 원본과 실제 링크 대상을 확인하세요.
 
@@ -142,12 +148,24 @@ bash ctx.sh hook status
 
 | 확인 결과 | 의미와 안전한 다음 단계 |
 | --- | --- |
-| Git worktree처럼 `.git`이 파일임 | 설치기는 `.git` **디렉터리**를 요구하므로 정상 worktree에서도 `.git not found`를 표시할 수 있습니다. 수동 `log`·`backfill`을 사용하고 실제 Git 디렉터리를 쓰는 훅 연동은 저장소 담당자와 검토하세요. |
-| `core.hooksPath`가 설정됨 | 설치기와 `hook status`는 이 설정을 따르지 않고 `.git/hooks/pre-commit`·`.git/hooks/post-commit`을 대상으로 하며 status는 다른 실행 경로를 경고합니다. “Installed”만으로 Git이 그 파일을 실행한다고 볼 수 없습니다. 기존 훅 체계를 검토한 뒤 그곳에 연동하세요. |
+| 연결된 worktree가 기본 공유 훅 경로를 사용함 | 설치 시 공유 디렉터리 변경을 거부합니다. 해당 worktree에서 `hook uninstall`을 실행하면 로컬 설정의 ctx-kit Git 동기화만 끄고 공유 래퍼는 보존합니다. |
+| `core.hooksPath`가 설정됨 | `hook status`가 실제 경로를 표시합니다. 상대 경로는 체크아웃 루트를 기준으로 해석합니다. 설치·제거하려면 사용자 지정 디렉터리가 현재 체크아웃 안에 이미 존재하고, 컨텍스트 디렉터리 밖에 있으며, Git이 추적하는 파일이 없어야 합니다. |
+| 설치 후 `core.hooksPath`를 변경함 | 래퍼는 이전 경로에 남습니다. 원본을 복원하려면 이전 경로가 적용된 상태에서 `hook uninstall`을 실행한 뒤 필요에 따라 새 경로를 설정하고 설치하세요. |
 | 이전 인라인 훅이 ctx-kit 실행 전에 종료됨 | 갱신한 CLI로 `bash ctx.sh hook install`을 실행해 알려진 인라인 블록을 wrapper로 변환합니다. 실행 가능한 보관 원본을 먼저 실행하며, 원본이 0이 아닌 코드로 종료하면 여전히 커밋을 막고 ctx-kit을 실행하지 않습니다. |
 | wrapper 수정, 백업 충돌, 원본 백업 누락 | 두 훅 파일과 각각의 `.ctx-kit-original` 백업이 있으면 보존합니다. 설치·제거 시 안전하지 않은 교체를 거부하므로 표시된 파일을 확인하고 의도한 원본을 복구한 뒤 재시도하세요. 오류를 우회하려고 백업을 삭제하지 마세요. |
 | 훅에서 CLI를 찾지 못함 | 설치된 wrapper는 루트의 `ctx.sh`와 `scripts/ctx.sh`만 확인합니다. 지원되는 위치를 복원하세요. |
 | `Author identity unknown` 또는 로컬 Git 커밋 실패 | 컨텍스트는 독립 Git 저장소를 쓰며 설치 중 첫 로컬 커밋 오류는 숨겨질 수 있습니다. 아래 명령으로 해당 저장소의 작성자 설정을 확인하고, 의도한 작성자 정보를 직접 설정한 뒤 재시도하세요. |
+
+연결된 worktree 하나에만 사용자 지정 훅을 쓰려면 worktree 전용 설정을 사용하세요. 일반 저장소 설정의 `core.hooksPath`는 모든 연결된 체크아웃의 훅 경로를 바꿉니다. worktree 하나를 위해 공유 설정을 바꿨다면 이전 값으로 복원한 뒤 worktree 전용 값을 추가하세요. `extensions.worktreeConfig`를 켜기 전에 저장소의 Git 버전 요구사항과 기존 `core.bare`·`core.worktree` 설정을 확인하세요. [Git worktree 설정](https://git-scm.com/docs/git-worktree#_configuration_file)
+
+```bash
+git config extensions.worktreeConfig true
+mkdir -p .local-hooks
+git config --worktree core.hooksPath .local-hooks
+bash ctx.sh hook install
+```
+
+기본 디렉터리에 비활성 ctx-kit 훅이 있다는 경고가 나오면 래퍼와 `.ctx-kit-original` 파일을 함께 보존하세요. 원본을 복원하려면 경고에 표시된 디렉터리가 적용된 상태에서 `hook uninstall`을 실행하세요.
 
 ```bash
 git -C sample-context config --get user.name

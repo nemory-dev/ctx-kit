@@ -44,7 +44,7 @@ The explicit flags leave Git integration for a separate step:
 - `--no-hook`: do not install a Git hook or configure its context exclusion/local Git repository.
 - `--no-backfill`: do not import old commits.
 
-Plain `init` can ask about history and hooks in a normal Git repository; hook installation defaults to yes. Use the explicit flags for a predictable setup in scripts and CI. `--hook` and `--backfill` explicitly opt into hook installation and importing the latest 30 commits; use them only after reviewing the Git integration below. These integration choices apply when the project has a normal `.git/` directory.
+In a Git checkout, interactive `init` can ask about history and hooks. Both prompts default to No. With redirected input or output, `init` only enables these options when given `--hook` or `--backfill` explicitly. Review the Git integration below before enabling them.
 
 ## 2. Verify and personalize the context
 
@@ -64,12 +64,21 @@ Edit these files with your editor:
 
 | File | Replace or add |
 | --- | --- |
-| `sample-context/AGENT_RULES.md` | Project name, phase, stack, and project-specific constraints in Project Context |
-| `sample-context/MASTER_PLAN.md` | Actual Current State and a small set of Next Actions |
+| `sample-context/AGENT_RULES.md` | Project name and project-specific constraints, such as protected files or required checks |
+| `sample-context/MASTER_PLAN.md` | Actual Constraints, Current State, Next Actions, Verification, and Unverified content; explicitly record unknown or untested items |
 | `sample-context/decisions.md` | Project name; record only decisions actually adopted |
 | `sample-context/backlog.md` | Project name and authorized ideas/open questions |
 
-The generated rules are based on [AGENT_RULES.md](../../AGENT_RULES.md). They ask an agent to read context and verify closure; the CLI does not force an AI model to follow those instructions. Start a new agent session and explicitly ask it to read `sample-context/AGENT_RULES.md` and the referenced context files. Confirm its state summary against `MASTER_PLAN.md`.
+Guidance in a new plan is stored in HTML comments. All five required sections remain missing until you write actual content. Locate gaps, edit the plan, and rerun:
+
+```bash
+bash ctx.sh doctor
+bash ctx.sh handoff
+```
+
+`documented` checks section presence and structure only. Accuracy, freshness, test success, and permission to act require separate confirmation. For an existing project, preserve its content and follow the [manual update procedure](workflows.md#diagnose-handoff-documents).
+
+The generated rules are based on [AGENT_RULES.md](../../AGENT_RULES.md). Give the agent a concrete task and its limits. When resuming earlier work in a new session, point the agent to `bash ctx.sh handoff --limit 0`. If the task depends on a past decision or work record, use `bash ctx.sh search --query "keyword"` and check the cited source.
 
 ## 3. Record and read back one work unit
 
@@ -108,20 +117,22 @@ Preserve existing settings and instructions before changing an established repos
 
 3. Choose a context directory **before first initialization**. The default is `sample-context/AGENT_RULES.md`. To use `.ctx-local/AGENT_RULES.md`, edit `source` and the matching `generate.*.output` paths in the existing configuration. See the complete example in [Configuration](configuration.md). Do not replace the entire config with a partial example.
 
-4. Initialize without automatic Git changes:
+4. If the project already has `AGENTS.md`, initialize the context without changing its agent entry points.
 
    ```bash
-   bash ctx.sh init --no-hook --no-backfill
+   bash ctx.sh init --no-agent-links --no-hook --no-backfill
    ```
 
-   If an enabled rule path contains an ordinary file, unrelated link, or directory, initialization reports a conflict and preserves it. Missing context templates may already have been created before the link check. Resolve each conflict explicitly:
+   `--no-agent-links` skips rule sync for this run. It works with an existing config and leaves the agent entries available for future use. Keep the project's tracked `AGENTS.md` and add context instructions there if the team wants them. New worktrees get tracked rules from Git. Prepare any ignored plan or other local context needed in that checkout separately.
+
+   Omit `--no-agent-links` if you want ctx-kit-managed links. When an enabled rule path contains an ordinary file, unrelated link, or directory, initialization reports a conflict and preserves it. Missing context templates may already exist by then.
 
    - Keep the existing entry point and disable the corresponding ctx-kit agent setting. For a shared `AGENTS.md`, disable both Codex and Antigravity rows if neither should be managed.
    - Or compare and merge the existing instructions into the configured source, verify your private backup, and move the conflicting entry out of the target path before running `init` again. Preserve project-specific constraints; do not replace customized rules wholesale.
 
    There is no `--force` or automatic import/merge command. A failed `enable`/`disable` sync can leave its configuration change saved; inspect both the config and file state before retrying.
 
-5. Run `status`, inspect the actual links as in step 2 of the demo, then configure exclusions before your next project commit. Ordinary `init` preserves existing context files, and `sync` does not upgrade their text. Changing `source` on an existing installation does not move files or retarget old links automatically.
+5. Run `status` and configure exclusions before your next project commit. If you enabled rule sync, inspect the generated links as in step 2 of the demo. Changing `source` on an existing installation does not move files or retarget old links automatically.
 
 See [Troubleshooting](troubleshooting.md) for conflicts and context relocation. See [Workflows](workflows.md) for updating an existing installation.
 
@@ -166,7 +177,7 @@ git var GIT_AUTHOR_IDENT
 git config --get core.hooksPath
 ```
 
-The second command normally prints nothing and exits 1 when unset. The installer currently requires a normal `.git/` directory and writes `.git/hooks/pre-commit` and `.git/hooks/post-commit`; worktrees and custom hook paths need the [Git limitations](troubleshooting.md). Once you have checked that setup:
+The second command normally prints nothing and exits 1 when unset. Installation uses the effective hooks directory for this checkout. A linked worktree can install into a checkout-local custom directory. See [hook path requirements](troubleshooting.md) before installing.
 
 ```bash
 bash ctx.sh hook install

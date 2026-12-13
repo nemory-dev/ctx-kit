@@ -43,6 +43,12 @@ For an installed Python outside `PATH`, add its executable's directory in the sh
 
 The standalone Python examples below use `python3`; substitute your passing `python` or `py -3` command if needed. The regression suite is verified on macOS with Bash 3.2 and Python 3.11.8; actual Windows execution has not been verified here. CI runs with Python 3.11 on Linux and macOS. The Python 3.7 baseline is not a claim that the suite was run on every later version.
 
+## doctor reports needs_attention
+
+Inspect `sections[].nextAction` in `bash ctx.sh doctor --json`. Guidance comments in new templates are not actual content, so initial missing-section results are expected. For an existing plan, manually add the required H2 headings and record actual facts or explicitly unknown/untested items. Do not overwrite the original with a new template. See [actions for each diagnostic result](workflows.md#diagnose-handoff-documents).
+
+Exit 0 means the diagnostic ran, not that work is ready to proceed. Even `documented` describes section structure only. For `Unknown command: doctor`, check whether your copied `ctx.sh` predates this feature and use the CLI and documentation from the same revision. Follow the relevant recovery procedure for corrupt inputs, locks, or unfinished archives; `doctor` does not repair them.
+
 ## CLI input errors
 
 An unknown command returns a nonzero status and prints help. Unknown options for `init`, `export`, and `log` (including `record`) also fail; an option typo is not recorded as work-log text. Positional log summaries still work. For summary text starting with a hyphen, use `bash ctx.sh log --summary "--literal summary"`.
@@ -83,7 +89,7 @@ Use only the checks relevant to the failed operation. Configuration replacement 
 
 ## Rules conflict, are missing, or point to the wrong source
 
-`Conflict: ... already exists and is not a ctx-managed symlink` protects an existing regular file, directory, unrelated symlink, or broken unrelated symlink. `sync` checks all enabled targets before changing links or the plan's date. An initial `init` may already have created templates before reaching this conflict.
+`Conflict: ... already exists and is not a ctx-managed symlink` protects an existing regular file, directory, unrelated symlink, or broken unrelated symlink. `sync` checks all enabled targets before changing links. An initial `init` may already have created templates before reaching this conflict.
 
 Inspect the configured source and the actual target before making changes:
 
@@ -142,12 +148,24 @@ bash ctx.sh hook status
 
 | Finding | Meaning and safe next step |
 | --- | --- |
-| `.git` is a file, as in a Git worktree | The installer requires a `.git` **directory**, so it can report `.git not found` inside a valid worktree. Use manual `log`/`backfill` workflows; have the repository owner review any hook integration with the real Git directory. |
-| `core.hooksPath` is set | The installer and `hook status` target `.git/hooks/pre-commit` and `.git/hooks/post-commit`; status warns that Git may use a different location. An “Installed” label does not prove Git runs that file. Integrate through your existing hook system after reviewing it. |
+| Linked worktree uses the shared hooks directory | Installation refuses to change the shared directory. `hook uninstall` in that worktree disables ctx-kit Git sync in its local config and keeps the shared wrappers in place. |
+| `core.hooksPath` is set | `hook status` shows the effective location. A relative path is resolved from the checkout root. Installation and removal require the custom directory to exist inside this checkout, outside the context directory, with no Git-tracked files. |
+| `core.hooksPath` changed after installation | The old wrapper stays at the previous path. To restore its original hook, run `hook uninstall` while the previous directory is effective, then configure the new path and install there if needed. |
 | An older inline hook exits before ctx-kit runs | Run `bash ctx.sh hook install` with the updated CLI to migrate the known inline block to a wrapper. It runs an executable saved original first; a nonzero exit still blocks the commit and skips ctx-kit. |
-| Modified wrapper, backup collision, or missing original backup | Preserve both `.git/hooks/pre-commit` and `.git/hooks/post-commit`, together with their `.ctx-kit-original` backups when present. Installation/removal refuses unsafe replacement; inspect the reported files and recover the intended original before retrying. Do not delete a backup to bypass the error. |
+| Modified wrapper, backup collision, or missing original backup | Preserve `pre-commit`, `post-commit`, and any `.ctx-kit-original` backups in the reported directory. Inspect the files and reconcile the intended original before retrying. |
 | The hook cannot find the CLI | The installed wrapper checks only root `ctx.sh` and `scripts/ctx.sh`. Restore one of those supported locations. |
 | `Author identity unknown` or local Git commit failure | The context has its own Git repository, and the initial local commit failure can be suppressed by installation. Inspect the identity available to that repository below; configure the intended identity yourself before retrying. |
+
+For a custom path in just one linked worktree, use a worktree-specific setting. A regular repository-level `core.hooksPath` changes hook resolution for all linked checkouts. If you changed the shared setting for one worktree, restore its previous value before adding the per-worktree override. Before enabling `extensions.worktreeConfig`, check the repository's Git version requirements and any existing `core.bare` or `core.worktree` settings. [Git worktree configuration](https://git-scm.com/docs/git-worktree#_configuration_file)
+
+```bash
+git config extensions.worktreeConfig true
+mkdir -p .local-hooks
+git config --worktree core.hooksPath .local-hooks
+bash ctx.sh hook install
+```
+
+If ctx-kit reports inactive hook files in the default directory, preserve the wrappers and their `.ctx-kit-original` files. To restore the originals, make the reported directory effective before running `hook uninstall`.
 
 ```bash
 git -C sample-context config --get user.name

@@ -1,14 +1,11 @@
-"""Real-CLI regressions for safe MASTER_PLAN date updates during sync."""
+"""Rule sync preserves plan files, metadata, and backups."""
 
-from datetime import date
 import json
 import os
 from pathlib import Path
 import shutil
-import stat
 import subprocess
 import tempfile
-import textwrap
 import unittest
 
 
@@ -74,7 +71,7 @@ class SyncWriteTests(unittest.TestCase):
                 path.read_bytes() if path.is_file() else None
             )
             entries[str(path.relative_to(self.context))] = (
-                info.st_ino, info.st_mode, content
+                info.st_ino, info.st_mode, info.st_mtime_ns, content
             )
         return entries
 
@@ -85,184 +82,46 @@ class SyncWriteTests(unittest.TestCase):
             encoding="utf-8", errors="replace", timeout=20,
         )
 
-    def install_fault(self, stage):
-        hooks = self.project / "python-hooks"
-        hooks.mkdir()
-        (hooks / "sitecustomize.py").write_text(textwrap.dedent('''\
-            import os
-            import tempfile
+    def assert_only_links_change(self):
+        before = self.snapshot()
+        result = self.run_ctx()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual((self.project / "AGENTS.md").resolve(), self.source)
 
-            _target = os.environ["CTX_TEST_PLAN"]
-            _directory = os.path.dirname(_target)
-            _fault = os.environ["CTX_TEST_SYNC_FAULT"]
-            _mkstemp = tempfile.mkstemp
-            _fdopen = os.fdopen
-            _chmod = os.chmod
-            _fsync = os.fsync
-            _replace = os.replace
-            _descriptors = set()
-            _temporaries = set()
-
-            def failure(stage):
-                raise OSError("injected sync " + stage + " failure")
-
-            def mkstemp(*args, **kwargs):
-                staging = os.path.abspath(kwargs.get("dir") or tempfile.gettempdir()) == _directory
-                if staging and _fault == "create":
-                    failure("create")
-                descriptor, path = _mkstemp(*args, **kwargs)
-                if staging:
-                    _descriptors.add(descriptor)
-                    _temporaries.add(path)
-                return descriptor, path
-
-            class FaultStream:
-                def __init__(self, stream):
-                    self.stream = stream
-
-                def __getattr__(self, name):
-                    return getattr(self.stream, name)
-
-                def __enter__(self):
-                    self.stream.__enter__()
-                    return self
-
-                def __exit__(self, *args):
-                    return self.stream.__exit__(*args)
-
-                def write(self, value):
-                    if _fault == "write":
-                        self.stream.write(value[:7])
-                        failure("write")
-                    return self.stream.write(value)
-
-                def flush(self):
-                    if _fault == "flush":
-                        failure("flush")
-                    return self.stream.flush()
-
-            def fdopen(descriptor, *args, **kwargs):
-                stream = _fdopen(descriptor, *args, **kwargs)
-                return FaultStream(stream) if descriptor in _descriptors else stream
-
-            def chmod(path, *args, **kwargs):
-                if _fault == "chmod" and path in _temporaries:
-                    failure("chmod")
-                return _chmod(path, *args, **kwargs)
-
-            def fsync(descriptor):
-                if _fault == "fsync" and descriptor in _descriptors:
-                    failure("fsync")
-                return _fsync(descriptor)
-
-            def replace(source, destination, *args, **kwargs):
-                if _fault == "replace" and os.path.abspath(destination) == _target:
-                    failure("replace")
-                return _replace(source, destination, *args, **kwargs)
-
-            tempfile.mkstemp = mkstemp
-            os.fdopen = fdopen
-            os.chmod = chmod
-            os.fsync = fsync
-            os.replace = replace
-            '''), encoding="utf-8")
-        env = dict(self.env)
-        env["PYTHONPATH"] = str(hooks) + os.pathsep + env.get("PYTHONPATH", "")
-        env["CTX_TEST_PLAN"] = str(self.plan)
-        env["CTX_TEST_SYNC_FAULT"] = stage
-        return env
-
-    def assert_failure_preserves_plan(self, stage):
-        for kind in BACKUPS:
-            with self.subTest(backup=kind):
-                self.prepare(stage + "-" + kind)
-                self.prepare_backup(kind)
-                before = self.snapshot()
-
-                result = self.run_ctx(env=self.install_fault(stage))
-
-                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertIn("injected sync " + stage + " failure", result.stderr)
-                self.assertEqual(self.snapshot(), before)
-                self.assertFalse((self.project / "AGENTS.md").is_symlink())
-                self.assertNotIn("MASTER_PLAN.md Last Updated →", result.stdout)
-                self.assertNotIn("Sync complete.", result.stdout)
-
-    def test_sync_preserves_existing_backup_entries(self):
+    def test_sync_preserves_plan_and_backup_entries(self):
         for kind in BACKUPS:
             with self.subTest(backup=kind):
                 self.prepare(kind)
                 self.prepare_backup(kind)
-                before = self.snapshot()
-                with self.plan.open("rb") as previous:
-                    result = self.run_ctx()
-                    previous_content = previous.read()
+                self.assert_only_links_change()
 
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertEqual(previous_content, self.original)
-                self.assertEqual(stat.S_IMODE(self.plan.stat().st_mode), 0o640)
-                after = self.snapshot()
-                del before["MASTER_PLAN.md"]
-                del after["MASTER_PLAN.md"]
-                self.assertEqual(after, before)
-                expected = self.original.replace(b"2000-01-01", date.today().isoformat().encode("ascii"))
-                expected = expected.replace(b"2001-02-03", date.today().isoformat().encode("ascii"))
-                self.assertEqual(self.plan.read_bytes(), expected)
-                self.assertEqual((self.project / "AGENTS.md").resolve(), self.source)
-
-    def test_temporary_creation_failure_preserves_plan_and_backups(self):
-        self.assert_failure_preserves_plan("create")
-
-    def test_partial_write_failure_preserves_plan_and_backups(self):
-        self.assert_failure_preserves_plan("write")
-
-    def test_flush_failure_preserves_plan_and_backups(self):
-        self.assert_failure_preserves_plan("flush")
-
-    def test_permission_copy_failure_preserves_plan_and_backups(self):
-        self.assert_failure_preserves_plan("chmod")
-
-    def test_fsync_failure_preserves_plan_and_backups(self):
-        self.assert_failure_preserves_plan("fsync")
-
-    def test_replacement_failure_preserves_plan_and_backups(self):
-        self.assert_failure_preserves_plan("replace")
-
-    def test_root_and_scripts_installations_preserve_content_and_permissions(self):
+    def test_root_and_scripts_installations_preserve_plan_bytes_inode_and_timestamp(self):
         for scripts in (False, True):
             with self.subTest(scripts=scripts):
                 self.prepare("paths-" + str(scripts), scripts=scripts)
-                self.assertEqual(self.run_ctx().returncode, 0)
-                self.assertEqual(stat.S_IMODE(self.plan.stat().st_mode), 0o640)
-                self.assertIn(date.today().isoformat().encode("ascii"), self.plan.read_bytes())
-                self.assertFalse(self.backup.exists())
-                self.assertEqual([p.name for p in self.context.glob(".ctx-write-*")], [".ctx-write-user"])
+                os.utime(self.plan, ns=(1_600_000_000_000_000_000, 1_600_000_000_000_000_000))
+                self.assert_only_links_change()
+                self.assert_only_links_change()
 
-    def test_unrelated_content_and_line_endings_are_preserved(self):
+    def test_plan_content_and_line_endings_are_preserved(self):
         for index, original in enumerate((b"", b"# No date\r\nKeep bytes\xff\n", b"# Plan\r\n> Last Updated: old\nEnd\r\n")):
             with self.subTest(content=original):
                 self.prepare("content-" + str(index), content=original)
-                result = self.run_ctx()
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                expected = original.replace(b"> Last Updated: old", b"> Last Updated: " + date.today().isoformat().encode("ascii"))
-                self.assertEqual(self.plan.read_bytes(), expected)
+                self.assert_only_links_change()
 
-    def test_symlink_plan_is_refused_without_changing_link_or_target(self):
-        for broken in (False, True):
-            with self.subTest(broken=broken):
-                self.prepare("plan-symlink-" + str(broken))
+    def test_sync_leaves_symlinked_and_nonregular_plans_alone(self):
+        for kind in ("symlink", "broken-symlink", "directory"):
+            with self.subTest(kind=kind):
+                self.prepare("plan-" + kind)
                 target = self.context / "user-plan.md"
                 self.plan.rename(target)
-                self.plan.symlink_to("missing-plan.md" if broken else target.name)
+                if kind == "directory":
+                    self.plan.mkdir()
+                else:
+                    self.plan.symlink_to(target.name if kind == "symlink" else "missing-plan.md")
                 self.prepare_backup("file")
-                before = self.snapshot()
-
-                result = self.run_ctx()
-
-                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertTrue(result.stderr.strip())
-                self.assertEqual(self.snapshot(), before)
-                self.assertFalse((self.project / "AGENTS.md").is_symlink())
+                self.assert_only_links_change()
 
     def test_missing_plan_does_not_prevent_link_sync(self):
         self.prepare("missing-plan")
