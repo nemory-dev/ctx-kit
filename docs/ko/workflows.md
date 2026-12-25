@@ -30,7 +30,7 @@ bash ctx.sh doctor --help
 
 진단 완료는 누락이 있어도 종료 0이며 자동화에서는 JSON `status`를 읽습니다. 설정과 `MASTER_PLAN.md`를 합계 20 MiB 한도에서 읽습니다. 잘못된 인자, 계획·설정 손상, 안전하지 않은 경로, 미완료 archive는 종료 1과 stderr로 보고합니다. Archive는 여러 파일을 옮기는 동안 계획 파일도 수정할 수 있습니다.
 
-로그 읽기와 쓰기 잠금을 건너뜁니다. 파일을 생성하거나 수정하지 않으며 Git·브라우저·모델을 호출하지 않습니다. 설정과 Python이 없는 환경에서도 `doctor --help`는 동작합니다.
+로그 읽기와 쓰기 잠금을 건너뜁니다. 파일을 생성하거나 수정하지 않으며 브라우저·모델을 호출하지 않습니다. [계획 기록](#record-plan-head)이 있을 때만 읽기 전용 Git 조회로 그 이후 추가된 커밋을 알려 줍니다. 설정과 Python이 없는 환경에서도 `doctor --help`는 동작합니다.
 
 <a id="record-plan-head"></a>
 ## 계획을 기록한 시점의 Git HEAD 남기기
@@ -45,6 +45,8 @@ bash ctx.sh handoff --limit 0 --json
 `plan record`는 일반 계획 파일과 커밋이 있는 Git 체크아웃을 사용합니다. 컨텍스트 디렉터리의 `plan-record.json`에 전체 HEAD, UTC 기록 시각, 계획의 SHA-256을 저장합니다. 비공개 컨텍스트와 함께 로컬에 두세요. 이 메타데이터를 프로젝트 Git에 커밋하면 HEAD가 이동해 다음 비교에서 차이가 표시됩니다.
 
 Markdown, JSON, HTML 인수인계에서 현재 `git.head`와 기록 당시 `git.planRecord.recordedHead`를 비교할 수 있습니다. `headComparison`은 `same`(동일), `different`(변경), `unavailable`(비교 불가), `format_mismatch`(해시 형식 다름)를 표시합니다. `planStatus`는 계획 파일의 내용이 기록과 `match`(일치), `changed`(변경), `missing`(파일 없음)인지 따로 표시합니다. 커밋 ID와 파일 내용의 비교이므로 실제 작업 상태는 계획의 검증 항목과 현재 체크아웃에서 확인하세요. 기록은 서명되지 않은 로컬 메타데이터입니다.
+
+두 커밋이 다르면 `handoff`, `doctor`, HTML 인수인계의 맨 위에 안내가 나오고 `plan_outdated` 경고가 추가됩니다. `planRecord.commitsAhead`는 현재 체크아웃에만 있는 커밋 수, `commitsBehind`는 기록한 쪽에만 있는 커밋 수입니다. rebase 등으로 기록한 커밋을 찾을 수 없으면 둘 다 `null`입니다. 안내는 새 커밋이 쌓인 경우, 이전 커밋을 보고 있는 경우, 이력이 갈라진 경우를 구분합니다. `status`는 바뀌지 않습니다. `complete`와 `documented`는 섹션이 채워졌는지를 뜻합니다. 계획을 확인한 뒤 `plan record`를 다시 실행하면 경고가 사라집니다. 계획 기록이 없으면 이 경고도 나오지 않습니다.
 
 `plan-record.json`이 없거나 손상됐으면 `missing` 또는 `invalid`로 표시하고 계획 섹션은 계속 제공합니다. 기록 파일의 해시는 문서 스냅샷 ID와 별도로 표시합니다. 미완료 archive 작업 때문에 기록이 중단되면 [archive 복구 안내](troubleshooting.md)에 따라 해결한 뒤 재시도하세요.
 
@@ -219,6 +221,56 @@ HTML 인수인계는 생성 시 같은 Python builder의 기본 본문을 표시
 Git 관측은 신뢰하는 저장소에서 사용하세요. ctx는 Git 소유권 검사 우회를 추가하지 않으며 실패 시 unavailable로 표시합니다. fsmonitor는 차단하지만, `git status`가 저장소·전역 설정의 clean/process 필터(예: Git LFS)를 실행할 수 있어 외부 필터의 파일 쓰기·기타 부수효과까지 막지는 않습니다. `search`는 Git을 호출하지 않습니다. 원문 직접 쓰기 금지와 외부 Git 필터의 무실행 보장은 다릅니다. [Git 필터](https://git-scm.com/docs/gitattributes#_filter), [소유권 검사](https://git-scm.com/docs/git-config#Documentation/git-config.txt-safedirectory)를 참고하세요.
 
 검색 결과의 긴 제목은 최대 160자 미리보기로 표시하며 원래 제목은 JSON·상세 화면에 보존합니다. CLI 텍스트 검색의 제목·스니펫은 LF/TAB/U+2028/U+2029를 보이는 escape로 표시해 한 줄을 유지합니다. 인수인계에서 미종결 펜스가 영향을 주는 필수 블록은 ambiguous로 제외합니다. 목록 안 펜스 등 지원이 모호한 구조는 원문을 확인하세요. 인라인 코드 안의 주석 표시는 실제 HTML 주석으로 취급하지 않습니다. 경고 total은 코드별 발생 건수의 합이며, bidi는 두 경고 코드에 속할 수 있고 같은 문자가 서로 다른 선택 필드에 있으면 각각 집계됩니다.
+
+<a id="session-hooks"></a>
+## 세션 시작 시 인수인계 전달하기
+
+세션 훅을 설치하면 따로 요청하지 않아도 에이전트가 기록된 계획을 받습니다.
+
+```bash
+bash ctx.sh session install
+bash ctx.sh session status
+```
+
+`install`은 `ctx.config.json`에서 활성화한 지원 에이전트마다 `SessionStart` 훅을 하나씩 추가합니다. Claude Code는 `.claude/settings.json`, Codex는 `.codex/hooks.json`, Antigravity는 `.agents/hooks.json`을 사용합니다. `session install claude`처럼 직접 지정할 수도 있습니다. 다른 훅과 설정은 유지하지만 JSON은 두 칸 들여쓰기로 다시 정리됩니다. JSON이 잘못되었거나 설정 파일이 심볼릭 링크이면 변경하지 않고 오류를 알립니다.
+
+- **훅 파일을 커밋하세요.** `ctx.sh`, `ctx.config.json`과 함께 커밋해야 새 worktree와 팀원에게도 적용됩니다. ctx-kit이나 컨텍스트가 없는 체크아웃에서는 아무 내용도 추가하지 않습니다.
+- **Claude Code:** 프로젝트 루트에서 시작하세요. 상위 폴더의 `.claude/settings.json`은 읽지 않습니다.
+- **Codex:** `/hooks`를 열어 훅을 신뢰하도록 승인하세요. 승인 전에는 새 훅이나 바뀐 훅을 실행하지 않으며, 프로젝트 훅은 신뢰한 프로젝트에서만 불러옵니다.
+- **Antigravity:** 앱에서는 폴더를 신뢰한 뒤에만 프로젝트 훅이 실행됩니다. 훅은 새 대화를 시작할 때 한 번 실행됩니다.
+- **Cursor:** 서드파티 가져오기 설정으로 `.claude/settings.json`의 Claude 훅을 불러올 수 있습니다. ctx-kit은 Cursor 훅 파일을 만들지 않습니다.
+
+Claude Code와 Codex에서는 세션을 시작하거나 재개할 때, 대화를 비우거나 압축할 때 훅이 실행됩니다. Antigravity에는 재개나 압축에 해당하는 훅 이벤트가 없으므로, 그때는 에이전트에 `bash ctx.sh handoff --limit 0` 실행을 요청하세요. 전달 내용은 `MASTER_PLAN.md`의 인수인계 섹션 다섯 개를 인용하고, 기록되지 않은 섹션과 `plan record` 이후의 커밋 수를 알려 줍니다. 계획 부분은 약 6,000자로 제한하며, 긴 섹션은 줄이고 원문 위치를 표시합니다. 전달될 내용은 다음 명령으로 미리 볼 수 있습니다.
+
+```bash
+bash ctx.sh session start
+```
+
+[연결된 worktree](#linked-worktrees)에서는 깨진 규칙 링크도 복구합니다. 에이전트가 복구 전에 규칙을 찾았을 수 있으므로, 그 첫 세션에는 규칙도 약 3,000자까지 함께 전달합니다.
+
+계획 내용은 에이전트 대화와 저장된 대화 기록에 포함되므로 비밀정보를 적지 마세요. ctx-kit에 문제가 생기면 에이전트에 텍스트로 알리고 세션은 계속 진행합니다.
+
+ctx-kit 항목만 제거하려면 `bash ctx.sh session uninstall`을 실행하세요. 다른 내용이 없던 설정 파일은 삭제됩니다.
+
+<a id="linked-worktrees"></a>
+## 연결된 worktree에서 컨텍스트 공유하기
+
+`git worktree add`로 만든 worktree에는 Git에서 제외한 파일이 없습니다. worktree에 초기화된 자체 컨텍스트가 없으면 ctx-kit은 메인 체크아웃의 컨텍스트를 사용합니다. 조회와 `log`·`backfill`·`archive`·`plan record`·post-commit 기록이 모두 그곳에 저장되므로 worktree를 지워도 남습니다. 기록의 브랜치와 커밋은 작성한 worktree의 값입니다. 각 worktree에서 CLI를 쓸 수 있도록 `ctx.sh`와 `ctx.config.json`은 Git으로 추적하세요.
+
+생성된 규칙 링크를 Git으로 추적한다면 새 worktree에서는 링크가 깨진 상태입니다. [세션 훅](#session-hooks)을 커밋해 두었다면 에이전트가 시작할 때 복구됩니다. 훅이 없다면 에이전트를 시작하기 전에 그 worktree에서 한 번 실행하세요.
+
+```bash
+bash ctx.sh sync
+```
+
+`sync`는 컨텍스트 디렉터리를 메인 체크아웃으로 연결합니다. 그 링크가 아직 제외되지 않았다면 저장소의 `info/exclude`에 추가하며, 이 파일은 모든 체크아웃에 적용됩니다. worktree를 지우면 링크만 삭제됩니다.
+
+- **별도 컨텍스트:** worktree 안에서 `bash ctx.sh init`을 실행합니다. 이 기록은 worktree와 함께 삭제됩니다. Git으로 추적하는 컨텍스트도 해당 브랜치의 것을 사용합니다.
+- **복사한 컨텍스트:** 복사본은 별도 컨텍스트로 취급합니다. `.worktreeinclude`에 컨텍스트 디렉터리를 넣지 마세요.
+- **남아 있는 이전 로그:** 이전 버전은 worktree 안에 `work-log/`를 남길 수 있었습니다. 새 기록은 메인 체크아웃에 저장하며 이전 파일은 합치지 않습니다. 파일이 남아 있는 동안 명령을 실행하면 stderr로 경고합니다. worktree를 지우기 전에 필요한 기록을 보존하세요. 그 디렉터리를 옮기기 전에는 `sync`가 중단됩니다.
+- **하나의 계획 공유:** 병렬 세션이 같은 `MASTER_PLAN.md`를 편집합니다. 쓰기 잠금은 ctx-kit 명령만 보호하며 직접 편집은 보호하지 않습니다.
+- **메인 체크아웃이 없는 경우:** bare 저장소의 worktree나 메인 체크아웃에 컨텍스트가 없는 경우에는 공유할 수 없습니다. `log`·`backfill`·`archive`는 유실될 기록을 저장하지 않고 오류로 중단합니다.
+- **새 클론과 클라우드 세션:** Git에서 제외한 컨텍스트는 클론에 포함되지 않으므로 이 기능으로 해결되지 않습니다.
 
 ## 활성 컨텍스트를 작게 유지하기
 

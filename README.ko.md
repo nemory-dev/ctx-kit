@@ -81,10 +81,13 @@ project/
 
 생성된 규칙은 작업을 재개할 때 `bash ctx.sh handoff --limit 0`, 이전 결정이나 작업 이력이 필요할 때 `bash ctx.sh search --query "키워드"`를 사용하도록 안내합니다. 다음 세션에 필요한 결과를 기록하고, 새 `log` 항목은 다시 조회해 확인합니다. 예시는 [사용 흐름](docs/ko/workflows.md)을 참고하세요.
 
+세션을 시작할 때 Claude Code, Codex, Antigravity에 짧은 인수인계를 자동으로 전달하려면 `bash ctx.sh session install`을 실행하세요. 자세한 내용은 [세션 훅](docs/ko/workflows.md#session-hooks)에 있습니다.
+
 ## 저장과 공유
 
 - **기존 규칙을 보존합니다.** `init`/`sync`는 일반 파일이나 관련 없는 링크와 충돌하면 오류를 알립니다. 기존 지침을 자동으로 병합하지는 않습니다. [충돌 해결](docs/ko/troubleshooting.md)을 참고하세요.
 - **로컬 저장과 비공개 설정은 구분해야 합니다.** `--no-hook`은 자동 Git 제외 설정도 건너뜁니다. 훅 설치는 컨텍스트 제외 규칙을 추가하거나 기존 규칙을 인식하지만, 이미 추적 중인 파일은 계속 추적됩니다. 커밋 전에 [로컬 Git 제외](docs/ko/getting-started.md#local-git-exclusions)를 확인하세요. 생성된 링크가 공유되면 팀원에게 없는 개인 디렉터리를 가리킬 수도 있습니다.
+- **연결된 worktree는 메인 체크아웃의 컨텍스트를 공유합니다.** worktree를 지워도 기록이 남습니다. [세션 훅](docs/ko/workflows.md#session-hooks)을 커밋해 두면 새 worktree에서 추적 중인 규칙 링크를 자동으로 복구합니다. 훅이 없다면 새 worktree마다 `bash ctx.sh sync`를 한 번 실행하세요. 자세한 내용은 [연결된 worktree](docs/ko/workflows.md#linked-worktrees)에 있습니다. 새 클론에는 Git에서 제외한 컨텍스트가 포함되지 않습니다.
 - **공유 전 결과를 검토하세요.** `generate`는 `.gitignore`를 적용하거나 비밀정보를 검사하지 않습니다. `export --all`은 보관된 작업·결정 Markdown과 월별 타임라인 JSONL의 전체 레코드를 추가하므로 비공개 상세와 출력 분량을 확인하세요. 고정된 토큰 절감률을 보장하지 않습니다. [내보내기와 수집](docs/ko/workflows.md)을 참고하세요.
 
 작업 로그는 공통 잠금과 파일의 원자적 교체를 사용합니다. archive는 원본 내용을 제거하기 전에 복구 파일에 저장 계획을 기록합니다. 중단된 작업은 다음 컨텍스트 쓰기 전에 복구하고, 예상하지 못한 외부 수정이 있으면 덮어쓰는 대신 오류를 알립니다. [복구 안내](docs/ko/troubleshooting.md)에서 파일 보존과 확인 절차를 설명합니다.
@@ -113,6 +116,8 @@ project/
 | `bash ctx.sh generate project` | `generate.project.collect`로 지정한 파일 결합 |
 | `bash ctx.sh hook install` | 성공 커밋 로그와 로컬 컨텍스트 스냅샷 사용 |
 | `bash ctx.sh hook status` / `hook uninstall` | ctx-kit 훅 연동 조회 또는 해제 |
+| `bash ctx.sh session install` | 세션 시작 시 Claude Code, Codex, Antigravity에 짧은 인수인계 전달 |
+| `bash ctx.sh session status` / `session uninstall` | 에이전트 세션 훅 조회 또는 제거 |
 | `bash ctx.sh version` / `help` | 스크립트 버전 또는 명령 개요 출력 |
 
 옵션, 검증 명령, 제한 사항은 [사용 흐름](docs/ko/workflows.md)을 참고하세요. `status`는 CI 상태 검사 도구가 아닌 표시 명령입니다. 출력과 실제 링크 대상을 함께 확인하세요.

@@ -30,7 +30,7 @@ For an existing plan, manually add or organize the required H2 headings while pr
 
 A completed diagnosis exits 0 even when sections are missing. Automation must inspect JSON `status`. The command reads the config and `MASTER_PLAN.md` within a combined 20 MiB budget. Invalid arguments, corrupt plan/config inputs, unsafe paths, and unfinished archive transactions exit 1 with stderr and empty stdout. Archive can change the plan as part of a multi-file transaction.
 
-The diagnosis skips log reads and the writer lock. It makes no file changes or Git, browser, or model calls. `doctor --help` works without configuration or Python.
+The diagnosis skips log reads and the writer lock. It makes no file changes or browser or model calls. It runs read-only Git queries only when a [plan record](#record-plan-head) exists, to report commits added since then. `doctor --help` works without configuration or Python.
 
 <a id="record-plan-head"></a>
 ## Record the plan's Git HEAD
@@ -45,6 +45,8 @@ bash ctx.sh handoff --limit 0 --json
 `plan record` requires a regular plan file and a Git checkout with an existing commit. It saves the full HEAD, UTC recording time, and plan SHA-256 to `plan-record.json` in the context directory. Keep this metadata file local along with private context. Committing it in the project moves HEAD, so the next comparison will show a difference.
 
 Markdown, JSON, and the HTML handoff show the current `git.head` next to the recorded `git.planRecord.recordedHead`. `headComparison` reports `same`, `different`, `unavailable`, or `format_mismatch`. The separate `planStatus` reports `match`, `changed`, or `missing` for the plan contents. These checks compare commit IDs and file bytes. Use the plan's verification section and current checkout to decide what needs checking. The recording is unsigned local metadata.
+
+When the two commits differ, `handoff`, `doctor`, and the HTML handoff show a notice at the top and a `plan_outdated` warning. `planRecord.commitsAhead` counts commits only in the current checkout, and `commitsBehind` counts commits only on the recorded side. Both are `null` when the recorded commit is unavailable, for example after a rebase. The notice separates new commits, an older checkout, and diverged history. It does not change `status`: `complete` and `documented` describe whether the sections are filled in. After reviewing the plan, run `plan record` again to clear it. Without a plan record there is no age warning.
 
 A missing or invalid `plan-record.json` appears as `missing` or `invalid`, and the plan sections remain available. The plan record has its own file hash and the document snapshot ID covers the source documents. If a pending archive transaction blocks recording, resolve it using the [archive recovery guide](troubleshooting.md) before retrying.
 
@@ -219,6 +221,56 @@ Search, view, and handoffs that include a query or a positive limit retain the f
 Use Git observations only in repositories you trust. The reader does not add an ownership-check bypass; failures appear as unavailable. fsmonitor is disabled, but `git status` may run clean/process filters configured by the repository or globally (for example Git LFS). Side effects of those external filters, including file writes, are not blocked. `search` never invokes Git. Direct source immutability does not guarantee that Git filter programs will never run. See [Git filters](https://git-scm.com/docs/gitattributes#_filter) and [ownership checks](https://git-scm.com/docs/git-config#Documentation/git-config.txt-safedirectory).
 
 Long search-result titles have a preview of at most 160 code points; JSON and details retain the original title. Text-mode search visibly escapes LF/TAB/U+2028/U+2029 in titles/snippets to keep them on one line. A required handoff block affected by an unclosed fence is excluded as ambiguous. Inspect the source for unsupported or ambiguous container syntax, such as list-contained fences. Comment markers inside inline code are not HTML comments. Warning total sums occurrences by code: bidi may belong to two codes, and characters in different selected fields are counted separately.
+
+<a id="session-hooks"></a>
+## Deliver the handoff at session start
+
+Session hooks give an agent the recorded plan without being asked:
+
+```bash
+bash ctx.sh session install
+bash ctx.sh session status
+```
+
+`install` adds one `SessionStart` hook for each supported agent enabled in `ctx.config.json`: `.claude/settings.json` for Claude Code, `.codex/hooks.json` for Codex, and `.agents/hooks.json` for Antigravity. Name one to choose it yourself, for example `session install claude`. Other hooks and settings are kept, although the JSON is reformatted with two-space indentation. Invalid JSON and symlinked settings files are left unchanged and reported.
+
+- **Commit the hook files** together with `ctx.sh` and `ctx.config.json` so new worktrees and teammates get them. In a checkout without ctx-kit or without context, the hook adds nothing.
+- **Claude Code:** start it in the project root. It does not read `.claude/settings.json` from a parent directory.
+- **Codex:** open `/hooks` and trust the hook. Codex skips new or changed hooks until you do, and loads project hooks only in trusted projects.
+- **Antigravity:** the app runs project hooks only after you trust the folder. Its hook runs once, when a new conversation starts.
+- **Cursor:** it can load the Claude hook from `.claude/settings.json` through its third-party import setting. ctx-kit does not write a Cursor hook file.
+
+In Claude Code and Codex, the hook runs when a session starts, resumes, is cleared, or is compacted. Antigravity has no hook event for resuming or compacting; ask the agent to run `bash ctx.sh handoff --limit 0` then. The text quotes the five handoff sections from `MASTER_PLAN.md`, names the ones not recorded, and reports how many commits were made after `plan record`. The plan part is limited to about 6,000 characters; longer sections are cut with a pointer to the file. Preview the text with:
+
+```bash
+bash ctx.sh session start
+```
+
+In a [linked worktree](#linked-worktrees), the hook also repairs broken rule links. The agent may have looked for its rules before the repair, so that first session receives the rules in the hook text, up to about 3,000 characters.
+
+The plan text becomes part of the agent conversation and its saved transcript, so keep secrets out of the plan. A ctx-kit problem is reported to the agent as text and does not stop the session.
+
+To remove only the ctx-kit entries, run `bash ctx.sh session uninstall`. A settings file that contained nothing else is deleted.
+
+<a id="linked-worktrees"></a>
+## Share context across linked worktrees
+
+A worktree created with `git worktree add` does not receive ignored files. When it has no initialized context of its own, ctx-kit uses the context in the main checkout. Reads, `log`, `backfill`, `archive`, `plan record`, and post-commit records go there, so they remain after the worktree is removed. Records keep the branch and commit of the worktree that wrote them. Track `ctx.sh` and `ctx.config.json` in Git so each worktree has the CLI.
+
+If Git tracks the generated rule links, they are broken in a new worktree. Committed [session hooks](#session-hooks) repair them when an agent starts. Without the hooks, run this once there before starting an agent:
+
+```bash
+bash ctx.sh sync
+```
+
+`sync` links the context directory to the main checkout and, when the link is not already ignored, adds it to the repository's `info/exclude`. That file applies to every checkout. Removing the worktree removes only the link.
+
+- **Separate context:** run `bash ctx.sh init` inside the worktree. Its records are deleted with that worktree. A context tracked by Git also stays with its own branch.
+- **Copied context:** a copy counts as a separate context. Do not list the context directory in `.worktreeinclude`.
+- **Leftover logs:** older versions could leave a `work-log/` inside a worktree. New records go to the main checkout and the old file is not merged. Commands print a warning on stderr while it remains. Save the records you need before removing the worktree; `sync` stops until you move that directory away.
+- **One plan for all worktrees:** parallel sessions edit the same `MASTER_PLAN.md`. The writer lock protects ctx-kit commands, not manual edits.
+- **No main checkout:** worktrees of a bare repository, or of a main checkout without context, cannot share. `log`, `backfill`, and `archive` stop with an error instead of saving records that would be lost.
+- **Fresh clones and cloud sessions:** ignored context is not part of a clone, so this does not cover them.
 
 ## Keep the active context small
 
