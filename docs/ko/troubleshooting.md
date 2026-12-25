@@ -47,7 +47,7 @@ bash --version
 
 `bash ctx.sh doctor --json`의 `sections[].nextAction`을 확인하세요. 새 템플릿의 주석은 실제 내용으로 집계되지 않으므로 최초 실행의 누락은 정상입니다. 기존 계획에는 필요한 H2를 수동으로 추가하고 실제 내용 또는 미확인·미실시 사실을 적습니다. 원문을 새 템플릿으로 덮어쓰지 마세요. [진단 결과별 조치](workflows.md#인수인계-문서-진단하기)를 참고하세요.
 
-종료 0은 진단 실행 성공이며 작업 준비 완료가 아닙니다. `documented`도 섹션 구조 결과만 뜻합니다. `Unknown command: doctor`라면 설치된 `ctx.sh`가 이 기능보다 이전 버전인지 확인하고 같은 revision의 CLI와 안내를 사용하세요. 입력 손상·잠금·archive 오류는 해당 복구 절차를 따릅니다. `doctor`는 자동 복구하지 않습니다.
+종료 0은 진단 실행 성공이며 작업 준비 완료가 아닙니다. `documented`도 섹션 구조 결과만 뜻합니다. `plan_outdated` 경고는 마지막 `plan record` 때와 현재 커밋이 다르다는 뜻이므로 계획을 확인하고 [다시 기록](workflows.md#record-plan-head)하세요. `Unknown command: doctor`라면 설치된 `ctx.sh`가 이 기능보다 이전 버전인지 확인하고 같은 revision의 CLI와 안내를 사용하세요. 입력 손상·잠금·archive 오류는 해당 복구 절차를 따릅니다. `doctor`는 자동 복구하지 않습니다.
 
 ## CLI 입력 오류
 
@@ -148,6 +148,8 @@ bash ctx.sh hook status
 
 | 확인 결과 | 의미와 안전한 다음 단계 |
 | --- | --- |
+| 에이전트가 세션 인수인계를 받지 못함 | `bash ctx.sh session status`로 설치 상태를, `bash ctx.sh session start`로 전달 내용을 확인하세요. Codex에서는 `/hooks`에서 훅을 승인하고, Antigravity 앱에서는 폴더를 신뢰하도록 설정하세요. Claude Code는 프로젝트 루트에서 시작하세요. 설치 후에는 새 세션을 시작해야 합니다. [세션 훅](workflows.md#session-hooks)을 참고하세요. |
+| 새 worktree에서 규칙 링크가 깨져 있음 | 그 worktree에서 `bash ctx.sh sync`를 실행하세요. [연결된 worktree](workflows.md#linked-worktrees)를 참고하세요. |
 | 연결된 worktree가 기본 공유 훅 경로를 사용함 | 설치 시 공유 디렉터리 변경을 거부합니다. 해당 worktree에서 `hook uninstall`을 실행하면 로컬 설정의 ctx-kit Git 동기화만 끄고 공유 래퍼는 보존합니다. |
 | `core.hooksPath`가 설정됨 | `hook status`가 실제 경로를 표시합니다. 상대 경로는 체크아웃 루트를 기준으로 해석합니다. 설치·제거하려면 사용자 지정 디렉터리가 현재 체크아웃 안에 이미 존재하고, 컨텍스트 디렉터리 밖에 있으며, Git이 추적하는 파일이 없어야 합니다. |
 | 설치 후 `core.hooksPath`를 변경함 | 래퍼는 이전 경로에 남습니다. 원본을 복원하려면 이전 경로가 적용된 상태에서 `hook uninstall`을 실행한 뒤 필요에 따라 새 경로를 설정하고 설치하세요. |
