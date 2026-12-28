@@ -218,6 +218,86 @@ class PlanRecordTests(ContextReadCase):
         self.assertEqual(self.record_plan()["head"], initial)
         self.assertEqual(self.handoff()["git"]["planRecord"]["headComparison"], "same")
 
+    def age_warnings(self, report):
+        return [group for group in report["warnings"]["byCode"] if group["code"] == "plan_outdated"]
+
+    def doctor(self):
+        return self.read_stdout_json(self.run_ctx("doctor", "--json"))
+
+    def recorded_project(self):
+        self.git("init", "-q")
+        self.commit()
+        self.complete_plan()
+        return self.record_plan()["head"]
+
+    def test_handoff_and_doctor_warn_about_commits_after_the_record(self):
+        self.recorded_project()
+        for report in (self.handoff("--limit", "0"), self.doctor()):
+            self.assertEqual(self.age_warnings(report), [])
+        for _ in range(3):
+            self.commit()
+        handoff, doctor = self.handoff("--limit", "0"), self.doctor()
+        self.assertEqual(handoff["git"]["planRecord"]["commitsAhead"], 3)
+        self.assertEqual(handoff["git"]["planRecord"]["commitsBehind"], 0)
+        # Section completeness keeps its meaning for existing automation.
+        self.assertEqual((handoff["status"], doctor["status"]), ("complete", "documented"))
+        for report in (handoff, doctor):
+            (warning,) = self.age_warnings(report)
+            self.assertIn("커밋 3개", warning["samples"][0])
+            self.assertIn("plan record", warning["samples"][0])
+        for command in (("handoff", "--limit", "0"), ("doctor",)):
+            opening = self.run_ctx(*command).stdout.split("\n## ", 1)[0]
+            self.assertIn("커밋 3개", opening)
+        self.assertEqual(self.run_ctx("view").returncode, 0)
+        self.assertIn("커밋 3개", self.read_view_model()["handoff"]["text"])
+        self.record_plan()
+        for report in (self.handoff("--limit", "0"), self.doctor()):
+            self.assertEqual(self.age_warnings(report), [])
+
+    def test_age_warning_mentions_a_plan_edited_after_the_record(self):
+        self.recorded_project()
+        self.commit()
+        self.complete_plan("\nEdited later.\n")
+        for report in (self.handoff("--limit", "0"), self.doctor()):
+            (warning,) = self.age_warnings(report)
+            self.assertIn("수정", warning["samples"][0])
+
+    def test_age_warning_distinguishes_older_and_diverged_checkouts(self):
+        base = self.recorded_project()
+        self.commit()
+        self.commit()
+        self.record_plan()
+        self.git("checkout", "-q", "--detach", base)
+        (warning,) = self.age_warnings(self.doctor())
+        self.assertIn("이전 커밋", warning["samples"][0])
+        self.assertNotIn("plan record", warning["samples"][0])
+        self.git("commit", "-qm", "diverged", "--allow-empty")
+        report = self.handoff("--limit", "0")
+        self.assertEqual((report["git"]["planRecord"]["commitsAhead"], report["git"]["planRecord"]["commitsBehind"]), (1, 2))
+        (warning,) = self.age_warnings(report)
+        self.assertIn("갈라", warning["samples"][0])
+        session = self.run_ctx("session", "start").stdout
+        self.assertIn("different line of history", session)
+        self.assertNotIn("since the plan was recorded", session)
+
+    def test_age_warning_reports_a_recorded_commit_that_no_longer_exists(self):
+        self.recorded_project()
+        path = self.context / "plan-record.json"
+        record = json.loads(path.read_text())
+        record["head"] = "1" * 40
+        path.write_text(json.dumps(record))
+        for report in (self.handoff("--limit", "0"), self.doctor()):
+            (warning,) = self.age_warnings(report)
+            self.assertIn("찾을 수 없", warning["samples"][0])
+        self.assertIn("not available in this checkout", self.run_ctx("session", "start").stdout)
+
+    def test_doctor_reports_when_a_record_cannot_be_compared(self):
+        self.recorded_project()
+        (self.project / ".git").rename(self.project / "saved-git")
+        report = self.doctor()
+        self.assertEqual(report["status"], "documented")
+        self.assertEqual([group["code"] for group in report["warnings"]["byCode"]], ["git_unavailable"])
+
     def test_handoff_compares_against_the_linked_worktree_head(self):
         self.git("init", "-q")
         recorded = self.commit()

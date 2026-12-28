@@ -123,7 +123,7 @@ Preserve existing settings and instructions before changing an established repos
    bash ctx.sh init --no-agent-links --no-hook --no-backfill
    ```
 
-   `--no-agent-links` skips rule sync for this run. It works with an existing config and leaves the agent entries available for future use. Keep the project's tracked `AGENTS.md` and add context instructions there if the team wants them. New worktrees get tracked rules from Git. Prepare any ignored plan or other local context needed in that checkout separately.
+   `--no-agent-links` skips rule sync for this run. It works with an existing config and leaves the agent entries available for future use. Keep the project's tracked `AGENTS.md` and add context instructions there if the team wants them. New worktrees get tracked rules from Git. They read and write the main checkout's ignored context; see [linked worktrees](workflows.md#linked-worktrees).
 
    Omit `--no-agent-links` if you want ctx-kit-managed links. When an enabled rule path contains an ordinary file, unrelated link, or directory, initialization reports a conflict and preserves it. Missing context templates may already exist by then.
 

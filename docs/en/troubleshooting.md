@@ -47,7 +47,7 @@ The standalone Python examples below use `python3`; substitute your passing `pyt
 
 Inspect `sections[].nextAction` in `bash ctx.sh doctor --json`. Guidance comments in new templates are not actual content, so initial missing-section results are expected. For an existing plan, manually add the required H2 headings and record actual facts or explicitly unknown/untested items. Do not overwrite the original with a new template. See [actions for each diagnostic result](workflows.md#diagnose-handoff-documents).
 
-Exit 0 means the diagnostic ran, not that work is ready to proceed. Even `documented` describes section structure only. For `Unknown command: doctor`, check whether your copied `ctx.sh` predates this feature and use the CLI and documentation from the same revision. Follow the relevant recovery procedure for corrupt inputs, locks, or unfinished archives; `doctor` does not repair them.
+Exit 0 means the diagnostic ran, not that work is ready to proceed. Even `documented` describes section structure only. A `plan_outdated` warning means commits differ from the last `plan record`; review the plan and [record it again](workflows.md#record-plan-head). For `Unknown command: doctor`, check whether your copied `ctx.sh` predates this feature and use the CLI and documentation from the same revision. Follow the relevant recovery procedure for corrupt inputs, locks, or unfinished archives; `doctor` does not repair them.
 
 ## CLI input errors
 
@@ -148,6 +148,8 @@ bash ctx.sh hook status
 
 | Finding | Meaning and safe next step |
 | --- | --- |
+| Agent does not receive the session handoff | Run `bash ctx.sh session status`, then `bash ctx.sh session start` to see the text. In Codex, trust the hook with `/hooks`. In the Antigravity app, trust the folder. Start Claude Code in the project root. Use a new session after installing. See [session hooks](workflows.md#session-hooks). |
+| Rule links are broken in a new worktree | Run `bash ctx.sh sync` there. See [linked worktrees](workflows.md#linked-worktrees). |
 | Linked worktree uses the shared hooks directory | Installation refuses to change the shared directory. `hook uninstall` in that worktree disables ctx-kit Git sync in its local config and keeps the shared wrappers in place. |
 | `core.hooksPath` is set | `hook status` shows the effective location. A relative path is resolved from the checkout root. Installation and removal require the custom directory to exist inside this checkout, outside the context directory, with no Git-tracked files. |
 | `core.hooksPath` changed after installation | The old wrapper stays at the previous path. To restore its original hook, run `hook uninstall` while the previous directory is effective, then configure the new path and install there if needed. |

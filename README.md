@@ -81,10 +81,13 @@ The context directory comes from `source` in `ctx.config.json`. You or an author
 
 The generated rules point agents to `bash ctx.sh handoff --limit 0` when resuming work and `bash ctx.sh search --query "keyword"` when a task needs past decisions or work history. Record outcomes that a later session will need and verify each new `log` entry. See the [workflow guide](docs/en/workflows.md) for examples.
 
+To deliver a short handoff to Claude Code, Codex, and Antigravity automatically when a session starts, run `bash ctx.sh session install`. See [session hooks](docs/en/workflows.md#session-hooks).
+
 ## Storage and sharing
 
 - **Existing rules are preserved.** `init`/`sync` report conflicts with ordinary files or unrelated links. They do not merge instructions for you. See [conflict recovery](docs/en/troubleshooting.md).
 - **Storage is local, but privacy needs configuration.** `--no-hook` also skips automatic Git exclusion. Hook installation adds or recognizes a context exclusion, but already tracked files remain tracked. Check [local Git exclusions](docs/en/getting-started.md#local-git-exclusions) before committing; generated links can otherwise point teammates at a missing private directory.
+- **Linked worktrees share the main checkout's context.** Records survive removing a worktree. Committed [session hooks](docs/en/workflows.md#session-hooks) repair tracked rule links in a new worktree; otherwise run `bash ctx.sh sync` there once. See [linked worktrees](docs/en/workflows.md#linked-worktrees). Fresh clones do not receive ignored context.
 - **Review text before sharing.** `generate` does not apply `.gitignore` or scan for secrets. `export --all` adds archived task/decision Markdown and complete monthly timeline JSONL records; review private details and output volume. There is no fixed token-saving guarantee. See [export and collection](docs/en/workflows.md).
 
 Work-log writes use a shared lock and atomic file replacement. Archive records pending writes in a recovery journal before removing source content. Interrupted operations recover before the next context write; unexpected external edits cause an error instead of being overwritten. [Recovery details](docs/en/troubleshooting.md) explain how to preserve and inspect affected files.
@@ -113,6 +116,8 @@ Run commands from the project root. If installed under `scripts/`, use `bash scr
 | `bash ctx.sh generate project` | Combine files selected by `generate.project.collect` |
 | `bash ctx.sh hook install` | Opt into successful-commit logging and local context snapshots |
 | `bash ctx.sh hook status` / `hook uninstall` | Inspect or remove ctx-kit's hook integration |
+| `bash ctx.sh session install` | Give Claude Code, Codex, and Antigravity a short handoff at session start |
+| `bash ctx.sh session status` / `session uninstall` | Inspect or remove the agent session hooks |
 | `bash ctx.sh version` / `help` | Show the script version or command overview |
 
 Flags, verification commands, and limitations are in [Workflows](docs/en/workflows.md). `status` is a display command, not a CI health check: inspect its output and verify the actual link targets.

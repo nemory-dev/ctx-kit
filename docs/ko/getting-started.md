@@ -123,7 +123,7 @@ bash ctx.sh timeline --limit 1 --json
    bash ctx.sh init --no-agent-links --no-hook --no-backfill
    ```
 
-   `--no-agent-links`는 이번 실행의 규칙 동기화만 건너뜁니다. 기존 설정을 그대로 사용하며 나중에 링크를 관리할 수 있습니다. 팀의 `AGENTS.md`는 Git으로 추적하고, 팀이 원하면 거기에 컨텍스트 사용법을 추가하세요. 새 worktree는 Git에서 팀 규칙을 가져옵니다. Git에서 제외한 계획 등은 필요한 체크아웃에 따로 준비하세요.
+   `--no-agent-links`는 이번 실행의 규칙 동기화만 건너뜁니다. 기존 설정을 그대로 사용하며 나중에 링크를 관리할 수 있습니다. 팀의 `AGENTS.md`는 Git으로 추적하고, 팀이 원하면 거기에 컨텍스트 사용법을 추가하세요. 새 worktree는 Git에서 팀 규칙을 가져옵니다. Git에서 제외한 컨텍스트는 메인 체크아웃의 것을 함께 읽고 씁니다. [연결된 worktree](workflows.md#linked-worktrees)를 참고하세요.
 
    ctx-kit이 링크를 관리하게 하려면 `--no-agent-links`를 빼세요. 활성 규칙 경로에 일반 파일, 관련 없는 링크, 디렉터리가 있으면 충돌을 알리고 보존합니다. 링크 검사 전에 없는 컨텍스트 템플릿은 생성되었을 수 있습니다.
 

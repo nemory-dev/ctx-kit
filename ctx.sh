@@ -36,6 +36,11 @@ fi
 CONFIG="$PROJECT_ROOT/ctx.config.json"
 DEFAULT_CONTEXT_DIR="$PROJECT_ROOT/sample-context"
 CONTEXT_DIR="$DEFAULT_CONTEXT_DIR"
+# locate_context changes these when a linked worktree uses the main checkout's context.
+CONTEXT_ROOT="$PROJECT_ROOT"
+LOCAL_CONTEXT_DIR="$CONTEXT_DIR"
+CONTEXT_STATE="local"
+STRANDED_REPORTED=false
 
 # Locate templates directory
 TEMPLATES_DIR="$SCRIPT_DIR/templates"
@@ -67,7 +72,8 @@ ctx_git() (
 
 # Shared storage primitives keep the copied CLI standalone.
 context_python() {
-  CTX_STORAGE_MODE="${1:-write}" CTX_STORAGE_DIR="$(py_path "$CONTEXT_DIR")" ctx_python -c '
+  CTX_STORAGE_MODE="${1:-write}" CTX_STORAGE_DIR="$(py_path "$CONTEXT_DIR")" \
+    CTX_CONTEXT_ROOT="$(py_path "$CONTEXT_ROOT")" ctx_python -c '
 import errno
 import hashlib
 import json
@@ -231,7 +237,8 @@ def git_commit_entries(root, limit=None, commit=None, entry_type="work"):
             created_at = date_str
             ts_id = "historic"
 
-        context_path = os.path.relpath(os.environ["CTX_STORAGE_DIR"], root).replace(os.sep, "/")
+        context_root = os.environ.get("CTX_CONTEXT_ROOT") or root
+        context_path = os.path.relpath(os.environ["CTX_STORAGE_DIR"], context_root).replace(os.sep, "/")
         if context_path != ".." and not context_path.startswith("../"):
             files = [path for path in files
                      if context_path != "." and path != context_path
@@ -561,6 +568,119 @@ require_config() {
   fi
 }
 
+# A linked worktree starts without ignored files. Unless it has its own context,
+# use the main checkout's copy so records outlive the worktree.
+# CONTEXT_STATE: local, shared, or missing (linked worktree, no context anywhere).
+locate_context() {
+  local checkout="$PROJECT_ROOT" located relative
+  LOCAL_CONTEXT_DIR="$1"
+  use_local_context
+  while [ -n "$checkout" ] && [ ! -e "$checkout/.git" ]; do
+    checkout="${checkout%/*}"
+  done
+  # Ordinary checkouts have a .git directory and need no further lookup.
+  [ -f "$checkout/.git" ] || return 0
+  located=$(ctx_python - "$(py_path "$PROJECT_ROOT")" "$(py_path "$checkout")" \
+    "$(py_path "$LOCAL_CONTEXT_DIR")" "$(py_path "$CONFIG")" <<'PYEOF'
+import json
+import os
+import sys
+
+project, checkout, local, config_path = sys.argv[1:]
+sys.stdout.reconfigure(newline="\n")
+
+
+def read_path(path):
+    with open(path, "rb") as stream:
+        return os.fsdecode(stream.read()).rstrip("\r\n")
+
+
+def main_checkout():
+    """Return the main checkout of a linked worktree, "" without one, None if not linked."""
+    marker = read_path(os.path.join(checkout, ".git"))
+    if not marker.startswith("gitdir: "):
+        return None
+    git_dir = os.path.join(checkout, marker[len("gitdir: "):])
+    try:
+        # Submodules also use a .git file, but only linked worktrees have commondir.
+        common = os.path.realpath(os.path.join(git_dir, read_path(os.path.join(git_dir, "commondir"))))
+    except FileNotFoundError:
+        return None
+    # Bare repositories and separate Git directories have no checkout beside them.
+    return os.path.dirname(common) if os.path.basename(common) == ".git" and os.path.isdir(common) else ""
+
+
+try:
+    main = main_checkout()
+    relative = os.path.relpath(local, project)
+    if main is None or relative == ".." or relative.startswith(".." + os.sep) or os.path.isabs(relative):
+        sys.exit(0)
+    with open(config_path, encoding="utf-8") as stream:
+        rules = os.path.basename(json.load(stream).get("source", "sample-context/AGENT_RULES.md"))
+
+    def has_context(directory):
+        # A directory holding only generated files or logs is not an initialized context.
+        return any(os.path.isfile(os.path.join(directory, name)) for name in (rules, "MASTER_PLAN.md") if name)
+
+    root = shared = None
+    if main:
+        prefix = os.path.relpath(os.path.realpath(project), os.path.realpath(checkout))
+        root = os.path.normpath(os.path.join(main, prefix))
+        shared = os.path.join(root, relative)
+        if not has_context(shared):
+            shared = None
+    linked = shared and os.path.islink(local) and os.path.realpath(local) == os.path.realpath(shared)
+    if has_context(local) and not linked:
+        sys.exit(0)
+    if not shared:
+        print("missing")
+        sys.exit(0)
+    if "\n" in shared or "\r" in shared:
+        raise ValueError("Shared context paths must not contain line breaks")
+    print("shared")
+    print(root.replace(os.sep, "/"))
+    print(relative.replace(os.sep, "/"))
+except (OSError, ValueError) as error:
+    print("Error: cannot locate the main checkout context: {}".format(error), file=sys.stderr)
+    sys.exit(1)
+PYEOF
+  ) || return $?
+  [ -n "$located" ] || return 0
+  { IFS= read -r CONTEXT_STATE; IFS= read -r checkout; IFS= read -r relative; } <<< "$located" || true
+  if [ "$CONTEXT_STATE" = shared ]; then
+    CONTEXT_ROOT="$checkout"
+    CONTEXT_DIR="$checkout/$relative"
+    report_stranded_records
+  fi
+}
+
+use_local_context() {
+  CONTEXT_STATE=local
+  CONTEXT_ROOT="$PROJECT_ROOT"
+  CONTEXT_DIR="$LOCAL_CONTEXT_DIR"
+}
+
+# Older versions could leave a log inside the worktree itself. It is never
+# merged or deleted automatically, but removing the worktree deletes it.
+report_stranded_records() {
+  local stranded="$LOCAL_CONTEXT_DIR/work-log/timeline.jsonl"
+  # A directory linked by sync already is the shared context.
+  if [ -L "$LOCAL_CONTEXT_DIR" ] || [ ! -s "$stranded" ] || [ "$STRANDED_REPORTED" = true ]; then
+    return 0
+  fi
+  STRANDED_REPORTED=true
+  echo "[ctx] Warning: older records exist only in this worktree: $stranded" >&2
+  echo "  Save what you need and move the file away; removing the worktree deletes it." >&2
+}
+
+# Records stored only in a linked worktree disappear when it is removed.
+require_durable_context() {
+  [ "$CONTEXT_STATE" = missing ] || return 0
+  echo "Error: this linked worktree has no context, and the main checkout has none to share." >&2
+  echo "  Run bash ${SCRIPT_PATH#$PROJECT_ROOT/} init in the main checkout, or here to keep a separate context." >&2
+  return 1
+}
+
 resolve_context_dir() {
   require_config
   require_python
@@ -578,7 +698,7 @@ if not isinstance(source, str):
 print(os.path.dirname(source) or "sample-context")
 PYEOF
   )
-  CONTEXT_DIR="$PROJECT_ROOT/$source_dir"
+  locate_context "$PROJECT_ROOT/$source_dir"
 }
 
 get_source() {
@@ -622,6 +742,7 @@ cmd_help() {
   printf "  %-20s %s\n" "backfill"       "Backfill past Git commits into context work-log"
   printf "  %-20s %s\n" "archive"        "Archive completed tasks, deprecated ADRs & split logs"
   printf "  %-20s %s\n" "hook [cmd]"     "Manage Git logging hooks (install|uninstall|status)"
+  printf "  %-20s %s\n" "session [cmd]"  "Manage agent session hooks (install|uninstall|status|start)"
   printf "  %-20s %s\n" "version"        "Show version"
   printf "  %-20s %s\n" "help"           "Show this help"
   echo ""
@@ -649,6 +770,7 @@ cmd_help() {
   echo "  bash ctx.sh view --open     # Browse a local context snapshot"
   echo "  bash ctx.sh backfill --limit 30 # Backfill past commits"
   echo "  bash ctx.sh archive         # Compact context & archive completed tasks"
+  echo "  bash ctx.sh session install # Give agents the handoff when a session starts"
   echo "  bash ctx.sh hook install    # Install Git post-commit logging and local context snapshots"
   echo ""
 }
@@ -718,6 +840,12 @@ CONFIGEOF
   fi
 
   resolve_context_dir
+  # Explicit initialization gives a worktree its own context unless sync linked it.
+  local separate_from=""
+  if [ "$CONTEXT_STATE" = shared ] && [ ! -L "$LOCAL_CONTEXT_DIR" ]; then
+    separate_from="$CONTEXT_DIR"
+    use_local_context
+  fi
 
   # 2) Create sample-context/ directory + template files
   mkdir -p "$CONTEXT_DIR/visuals"
@@ -821,7 +949,13 @@ EOF
   fi
 
   # 4) Post-init guidance
-  local context_label="${CONTEXT_DIR#$PROJECT_ROOT/}"
+  local context_label="${CONTEXT_DIR#$CONTEXT_ROOT/}"
+  if [ -n "$separate_from" ]; then
+    echo ""
+    echo -e "${YELLOW}Note:${NC} this worktree now has a separate context. Removing the worktree deletes it."
+    echo "  Main checkout context: $separate_from"
+    echo "  To share that one instead, move $context_label/ away and run bash ${SCRIPT_PATH#$PROJECT_ROOT/} sync."
+  fi
   echo ""
   echo -e "${YELLOW}⚠️  Update the placeholders in these files before using:${NC}"
   echo "  1. $context_label/AGENT_RULES.md — [Project Name], project-specific constraints"
@@ -832,6 +966,7 @@ EOF
   echo "  Check missing handoff sections: bash ${SCRIPT_PATH#$PROJECT_ROOT/} doctor"
   echo "  Comment-only sections remain missing; existing plans are not upgraded automatically."
   echo "  When resuming prior work: bash ${SCRIPT_PATH#$PROJECT_ROOT/} handoff --limit 0"
+  echo "  Deliver it automatically at session start: bash ${SCRIPT_PATH#$PROJECT_ROOT/} session install"
 
   # 5) Git Hook & Backfill setup
   if [ -e "$PROJECT_ROOT/.git" ] || [ "$AUTO_HOOK" = true ]; then
@@ -879,10 +1014,10 @@ EOF
 _init_file() {
   local filename="$1"; shift
   local filepath="$CONTEXT_DIR/$filename"
-  local relpath="${CONTEXT_DIR#$PROJECT_ROOT/}/$filename"
+  local relpath="${CONTEXT_DIR#$CONTEXT_ROOT/}/$filename"
   if [ ! -f "$filepath" ]; then
     # Keep ctx.sh standalone while rendering the configured project-relative paths.
-    CTX_TEMPLATE_CONTEXT="${CONTEXT_DIR#$PROJECT_ROOT/}" \
+    CTX_TEMPLATE_CONTEXT="${CONTEXT_DIR#$CONTEXT_ROOT/}" \
       CTX_TEMPLATE_COMMAND="bash ${SCRIPT_PATH#$PROJECT_ROOT/}" ctx_python -c '
 import os, sys
 template = sys.stdin.read()
@@ -905,6 +1040,10 @@ cmd_status() {
   agents=$(get_agents) || return $?
   echo -e "${BOLD}[ctx status] Current State${NC}"
   echo ""
+  if [ "$CONTEXT_STATE" = shared ]; then
+    echo -e "  Shared with the main checkout: ${CYAN}$CONTEXT_DIR${NC}"
+    echo ""
+  fi
 
   # Project summary from MASTER_PLAN.md
   MASTER_PLAN="$CONTEXT_DIR/MASTER_PLAN.md"
@@ -919,13 +1058,13 @@ cmd_status() {
     echo -e "  ${BOLD}Next Actions:${NC}"
     awk '/^## Next Actions/{found=1; next} found && /^## /{exit} found && NF{print "  " $0}' "$MASTER_PLAN" | head -4
     echo ""
-    echo -e "  ${CYAN}Details: ${CONTEXT_DIR#$PROJECT_ROOT/}/MASTER_PLAN.md${NC}"
+    echo -e "  ${CYAN}Details: ${CONTEXT_DIR#$CONTEXT_ROOT/}/MASTER_PLAN.md${NC}"
     echo ""
   fi
 
   # Symlink status
   SOURCE=$(get_source)
-  SOURCE_PATH="$PROJECT_ROOT/$SOURCE"
+  SOURCE_PATH="$CONTEXT_ROOT/$SOURCE"
 
   echo -e "${BOLD}🔗 Symlink Status${NC}"
   echo -e "  Source: ${CYAN}$SOURCE${NC}"
@@ -960,6 +1099,58 @@ cmd_status() {
 }
 
 # ── sync ───────────────────────────────────────────────
+# Tracked rule links point inside the context directory, so a worktree needs that
+# path to resolve. Link it to the shared context and keep the link out of Git.
+_link_shared_context() {
+  ctx_python - "$(py_path "$PROJECT_ROOT")" "$(py_path "$LOCAL_CONTEXT_DIR")" "$(py_path "$CONTEXT_DIR")" <<'PYEOF'
+import os
+import subprocess
+import sys
+
+project, local, shared = sys.argv[1:]
+relative = os.path.relpath(local, project).replace(os.sep, "/")
+
+
+def git(*args, allowed=()):
+    result = subprocess.run(["git", "-C", project, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if result.returncode and result.returncode not in allowed:
+        raise ValueError("Git {} failed: {}".format(
+            args[0], result.stderr.decode("utf-8", errors="replace").strip()))
+    return result
+
+
+try:
+    if os.path.lexists(local):
+        if os.path.islink(local) and os.path.realpath(local) == os.path.realpath(shared):
+            sys.exit(0)
+        raise ValueError("{} already exists in this worktree. Preserve any records you need, move it away, "
+                         "then run sync again to share {}".format(relative, shared))
+    # A directory-only ignore rule does not match a symlink. Exclude the link before
+    # creating it: committing it would replace the real directory in other checkouts.
+    if git("check-ignore", "-q", "--", relative, allowed=(1,)).returncode:
+        if "\n" in relative or "\r" in relative:
+            raise ValueError("Context paths with line breaks cannot be excluded from Git")
+        prefix = os.fsdecode(git("rev-parse", "--show-prefix").stdout).rstrip("\r\n")
+        exclude = os.path.join(project, os.fsdecode(
+            git("rev-parse", "--git-path", "info/exclude").stdout).rstrip("\r\n"))
+        escaped = "".join("\\" + char if char in "\\*?[]!# " else char for char in prefix + relative)
+        os.makedirs(os.path.dirname(exclude), exist_ok=True)
+        with open(exclude, "a", encoding="utf-8", newline="\n") as stream:
+            stream.write("\n# ctx-kit context shared by linked worktrees\n/" + escaped + "\n")
+        if git("check-ignore", "-q", "--", relative, allowed=(1,)).returncode:
+            raise ValueError("{} is still not ignored by Git; not creating the link".format(relative))
+        print("  Added /{} to the repository's info/exclude (applies to every checkout)".format(escaped))
+    parent = os.path.dirname(local)
+    os.makedirs(parent, exist_ok=True)
+    os.symlink(os.path.relpath(os.path.realpath(shared), os.path.realpath(parent)), local,
+               target_is_directory=True)
+    print("  Linked {} to the main checkout context: {}".format(relative, shared))
+except (OSError, ValueError) as error:
+    print("Error: {}".format(error), file=sys.stderr)
+    sys.exit(1)
+PYEOF
+}
+
 cmd_sync() {
   require_config
   resolve_context_dir
@@ -967,6 +1158,9 @@ cmd_sync() {
   agents=$(get_agents) || return $?
   echo -e "${BOLD}[ctx sync] Syncing symlinks${NC}"
   echo ""
+  if [ "$CONTEXT_STATE" = shared ]; then
+    _link_shared_context || return $?
+  fi
 
   SOURCE=$(get_source)
   SOURCE_PATH="$PROJECT_ROOT/$SOURCE"
@@ -1256,7 +1450,8 @@ cmd_generate() {
   echo -e "$BOLD[ctx generate $TYPE]$NC"
   echo ""
 
-  CTX_TYPE="$TYPE" CTX_CONFIG="$(py_path "$CONFIG")" CTX_ROOT="$(py_path "$PROJECT_ROOT")" ctx_python << 'PYEOF'
+  CTX_TYPE="$TYPE" CTX_CONFIG="$(py_path "$CONFIG")" CTX_ROOT="$(py_path "$PROJECT_ROOT")" \
+    CTX_CONTEXT_ROOT="$(py_path "$CONTEXT_ROOT")" CTX_CONTEXT="$(py_path "$CONTEXT_DIR")" ctx_python << 'PYEOF'
 import glob
 import json
 import os
@@ -1271,6 +1466,14 @@ root = os.environ["CTX_ROOT"]
 type_key = os.environ["CTX_TYPE"]
 temporary = None
 descriptor = None
+
+
+def base_for(relative):
+    # Paths under a shared context live in the main checkout, not this worktree.
+    context_root = os.environ["CTX_CONTEXT_ROOT"]
+    context = os.path.relpath(os.environ["CTX_CONTEXT"], context_root).split(os.sep)
+    parts = os.path.normpath(relative).split(os.sep)
+    return context_root if parts[:len(context)] == context else root
 
 
 def output_state(path):
@@ -1299,7 +1502,7 @@ try:
     if not isinstance(patterns, list) or any(not isinstance(pattern, str) for pattern in patterns):
         raise ValueError("Generate collect must be an array of glob strings")
 
-    output_path = root + os.sep + output
+    output_path = base_for(output) + os.sep + output
     previous = output_state(output_path)
     output_real = os.path.normcase(os.path.realpath(output_path))
 
@@ -1309,7 +1512,8 @@ try:
     for pattern in patterns:
         if not pattern:
             continue
-        for path in sorted(glob.glob(os.path.join(root, pattern), recursive=True)):
+        base = base_for(pattern)
+        for path in sorted(glob.glob(os.path.join(base, pattern), recursive=True)):
             try:
                 info = os.stat(path)
             except FileNotFoundError:
@@ -1319,9 +1523,9 @@ try:
             same_path = os.path.normcase(os.path.realpath(path)) == output_real
             same_inode = previous is not None and (info.st_dev, info.st_ino) == previous[:2]
             if same_path or same_inode:
-                skipped.append(os.path.relpath(path, root))
+                skipped.append(os.path.relpath(path, base))
                 continue
-            inputs.append((path, os.path.relpath(path, root)))
+            inputs.append((path, os.path.relpath(path, base)))
     if not inputs:
         raise ValueError("No input files remain after excluding the output. Check collect patterns.")
 
@@ -1400,6 +1604,7 @@ cmd_log() {
     return 1
   fi
 
+  require_durable_context || return $?
   local LOG_DIR="$CONTEXT_DIR/work-log"
   local LOG_FILE="$LOG_DIR/timeline.jsonl"
   local CTX_COMMAND="bash ${SCRIPT_PATH#$PROJECT_ROOT/}"
@@ -1613,6 +1818,7 @@ cmd_backfill() {
     return 0
   fi
 
+  require_durable_context || return $?
   local LOG_DIR="$CONTEXT_DIR/work-log"
   local LOG_FILE="$LOG_DIR/timeline.jsonl"
   mkdir -p "$LOG_DIR"
@@ -1703,6 +1909,7 @@ cmd_archive() {
   echo -e "${BOLD}[ctx archive] Archiving completed tasks, old logs, and deprecated decisions${NC}"
   echo ""
 
+  require_durable_context || return $?
   local ARCHIVE_DIR="$CONTEXT_DIR/archive"
   mkdir -p "$ARCHIVE_DIR"
 
@@ -2282,7 +2489,7 @@ _hook_install() {
   _manage_git_hook check-install pre-commit "$hook_dir"
   _manage_git_hook check-install post-commit "$hook_dir"
 
-  local rel_context_dir="${CONTEXT_DIR#$PROJECT_ROOT/}"
+  local rel_context_dir="${CONTEXT_DIR#$CONTEXT_ROOT/}"
   local ignore_pattern
   ignore_pattern=$(ctx_python - "$(py_path "$CONFIG")" "$rel_context_dir" <<'PY'
 import json
@@ -2305,13 +2512,17 @@ PY
   echo -e "${BOLD}[ctx hook install] Configuring Git integration for '${rel_context_dir}'${NC}"
 
   # 1) Check if already ignored (in .gitignore or .git/info/exclude)
-  if git -C "$PROJECT_ROOT" check-ignore -q -- "$rel_context_dir/"; then
+  if git -C "$CONTEXT_ROOT" check-ignore -q -- "$rel_context_dir/"; then
     echo -e "  ${GREEN}✓${NC} ${rel_context_dir}/ is already ignored by Git (.gitignore or .git/info/exclude)"
   else
     local ignore_status=$?
     if [ "$ignore_status" -ne 1 ]; then
       echo "Error: git check-ignore failed; leaving Git integration unchanged." >&2
       return "$ignore_status"
+    fi
+    if [ "$CONTEXT_STATE" = shared ]; then
+      echo "Error: the shared context is not ignored in the main checkout; run hook install there first." >&2
+      return 1
     fi
     local gitignore="$PROJECT_ROOT/.gitignore"
     printf '\n%s\n%s\n' '# Local private AI context (ctx-kit, never pushed)' "$ignore_pattern" >> "$gitignore" || return $?
@@ -2390,13 +2601,17 @@ PYEOF
 _hook_status() {
   require_config
   resolve_context_dir
-  local rel_context_dir="${CONTEXT_DIR#$PROJECT_ROOT/}"
+  local rel_context_dir="${CONTEXT_DIR#$CONTEXT_ROOT/}"
   local hook_dir
   hook_dir=$(_resolve_hook_dir status) || hook_dir=""
 
   echo -e "${BOLD}[ctx hook status]${NC}"
   echo "  Project root:    $PROJECT_ROOT"
-  echo "  Context dir:     $rel_context_dir"
+  if [ "$CONTEXT_STATE" = shared ]; then
+    echo "  Context dir:     $CONTEXT_DIR (shared with the main checkout)"
+  else
+    echo "  Context dir:     $rel_context_dir"
+  fi
   echo "  Git hooks dir:   ${hook_dir:-Unavailable}"
 
   local cfg_status
@@ -2420,7 +2635,7 @@ print("{}|{}".format(gs.get("enabled", False), gs.get("auto_log", False)))' "$(p
     _manage_git_hook status post-commit "$hook_dir"
   fi
 
-  if git -C "$PROJECT_ROOT" check-ignore -q -- "$rel_context_dir/" 2>/dev/null; then
+  if git -C "$CONTEXT_ROOT" check-ignore -q -- "$rel_context_dir/" 2>/dev/null; then
     echo -e "  Git exclusion:   ${GREEN}Ignored${NC} (${rel_context_dir}/)"
   else
     echo -e "  Git exclusion:   ${RED}Not ignored!${NC} (Warning: context may be tracked by main repo)"
@@ -2475,6 +2690,7 @@ PYEOF
     return 0
   fi
 
+  require_durable_context || return $?
   if [ "$cfg_autolog" = "True" ]; then
     CTX_ROOT="$(py_path "$PROJECT_ROOT")" CTX_COMMITTED_ID="${1:-}" GIT_OPTIONAL_LOCKS=0 context_python << 'PYEOF'
 root = os.environ["CTX_ROOT"]
@@ -2514,7 +2730,8 @@ PYEOF
 resolve_view_context() {
   require_config
   require_python
-  CONTEXT_DIR=$(ctx_python - "$(py_path "$CONFIG")" "$(py_path "$PROJECT_ROOT")" <<'PYEOF'
+  local selected
+  selected=$(ctx_python - "$(py_path "$CONFIG")" "$(py_path "$PROJECT_ROOT")" <<'PYEOF'
 import json
 import os
 import sys
@@ -2534,6 +2751,7 @@ except (OSError, ValueError, RecursionError) as error:
     sys.exit(1)
 PYEOF
   ) || return $?
+  locate_context "$selected"
 }
 
 cmd_view() {
@@ -2579,7 +2797,8 @@ cmd_context_read() {
     elif [ "$action" = doctor ]; then
       echo "Usage: bash ctx.sh doctor [--json]"
       echo "Read-only handoff section diagnostics: missing, ambiguous or duplicate sections."
-      echo "Not an installation audit, freshness check, test result or permission to act."
+      echo "Warns when commits were added after plan record; status covers sections only."
+      echo "Not an installation audit, test result or permission to act."
     else
       echo "Usage: bash ctx.sh handoff [--query TEXT] [--limit 0..50] [--max-chars 1000..100000] [--json]"
       echo "Quote explicit MASTER_PLAN sections and selected records with snapshot-local sources."
@@ -2684,6 +2903,11 @@ def _view_inside(root, path):
         return os.path.commonpath([root, os.path.realpath(path)]) == root
     except ValueError:
         return False
+
+
+def _view_context_root(project):
+    # The main checkout when a linked worktree shares its context, else the project.
+    return os.path.realpath(os.environ.get("CTX_CONTEXT_ROOT") or project)
 
 
 def _view_check_input_path(context, relative):
@@ -2800,7 +3024,8 @@ def collect_snapshot(project_root, context_dir, config_path, output_path=None,
     project = os.path.realpath(os.fspath(project_root))
     context = os.path.realpath(os.fspath(context_dir))
     config_path = os.path.abspath(os.fspath(config_path))
-    if not _view_inside(project, context):
+    context_root = _view_context_root(project)
+    if not _view_inside(context_root, context):
         raise ValueError("Viewer context must be inside the project")
     if not os.path.isdir(context):
         raise ValueError("Context directory is missing; run bash ctx.sh init")
@@ -2844,7 +3069,7 @@ def collect_snapshot(project_root, context_dir, config_path, output_path=None,
             if not isinstance(source, str) or not source:
                 raise ValueError("Viewer configuration source must be a nonempty string")
             selected = os.path.dirname(source) or "sample-context"
-            configured_context = os.path.realpath(os.path.join(project, selected))
+            configured_context = os.path.realpath(os.path.join(context_root, selected))
             if configured_context != context:
                 raise ValueError("Viewer configuration changed context; retry the command")
             break
@@ -2889,7 +3114,7 @@ def collect_snapshot(project_root, context_dir, config_path, output_path=None,
             "planRecord": read_plan_record(context) if include_plan_record else {"status": "missing"},
             "sourceLookup": {row["path"]: row for row in manifest if row["root"] == "context"},
             "project": {"name": os.path.basename(project),
-                        "contextPath": os.path.relpath(context, project).replace(os.sep, "/")},
+                        "contextPath": os.path.relpath(context, context_root).replace(os.sep, "/")},
             "documents": documents, "entries": entries, "warnings": [],
             "collectionStartedAt": started, "collectionFinishedAt": _view_now(),
             "protectedInputs": protected,
@@ -2953,7 +3178,7 @@ def _view_git_head(query, revision="HEAD"):
 def record_plan(project_root, context_dir, config_path):
     root = os.path.realpath(project_root)
     context = os.path.realpath(context_dir)
-    if not _view_inside(root, context) or not os.path.isdir(context):
+    if not _view_inside(_view_context_root(root), context) or not os.path.isdir(context):
         raise ValueError("Plan record requires an initialized context directory inside the project.")
     query = _view_git_query(root)
     git_root = os.path.realpath(os.fsdecode(query(["rev-parse", "--show-toplevel"]).stdout).rstrip("\r\n"))
@@ -3113,6 +3338,37 @@ def compare_plan_record(snapshot, current_head):
             record["headComparison"] = ("format_mismatch" if len(recorded_head) != len(current_head) else
                                         "same" if recorded_head == current_head else "different")
     return record
+
+
+def measure_plan_age(snapshot, query, current_head):
+    """Count commits only on each side so diverged checkouts are not called newer."""
+    record = snapshot["planRecord"]
+    if compare_plan_record(snapshot, current_head)["headComparison"] != "different":
+        return
+    record.update(commitsAhead=None, commitsBehind=None)
+    try:
+        counts = query(["rev-list", "--left-right", "--count",
+                        record["recordedHead"] + "..." + current_head]).stdout.decode("ascii").split()
+        record.update(commitsBehind=int(counts[0]), commitsAhead=int(counts[1]))
+    except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
+        pass  # The recorded commit can be missing after a rebase or in a shallow clone.
+
+
+def plan_age_warning(record):
+    if record.get("headComparison") != "different":
+        return None
+    ahead, behind = record.get("commitsAhead"), record.get("commitsBehind")
+    if ahead == 0:
+        return "계획이 현재 체크아웃보다 새로운 커밋에서 기록되었습니다. 지금은 이전 커밋을 보고 있습니다."
+    if ahead is None:
+        message = "계획을 기록한 커밋을 이 체크아웃에서 찾을 수 없어 최신 여부를 비교하지 못했습니다."
+    elif behind:
+        message = "계획을 기록한 커밋과 현재 이력이 갈라졌습니다. 현재 쪽에만 커밋 {}개가 있습니다.".format(ahead)
+    else:
+        message = "계획 기록 이후 커밋 {}개가 추가되어 내용이 오래되었을 수 있습니다.".format(ahead)
+    if record.get("planStatus") == "changed":
+        message += " 계획 파일은 기록 후 수정되었습니다."
+    return message + " 계획을 확인한 뒤 plan record를 실행하세요."
 
 
 def build_view_model(snapshot, git_snapshot, generated_at):
@@ -3366,7 +3622,7 @@ def render_search_output(snapshot, hits, options):
 
 class _ContextWarnings:
     CODES = ("missing_section", "duplicate_heading", "ambiguous_markdown", "unknown_timestamp",
-             "terminal_controls", "bidi_controls", "git_unavailable", "omission", "logs_not_read")
+             "terminal_controls", "bidi_controls", "git_unavailable", "plan_outdated", "omission", "logs_not_read")
 
     def __init__(self):
         self.groups = {}
@@ -3561,7 +3817,7 @@ def extract_handoff_sections(plan_document, snapshot, warnings=None):
     return [sections[key] for key in HANDOFF_KEYS]
 
 
-def build_doctor(snapshot):
+def build_doctor(snapshot, current_head=None):
     warnings = _ContextWarnings()
     plan = next(doc for doc in snapshot["documents"] if doc["key"] == "plan")
     sections = extract_handoff_sections(plan, snapshot, warnings)
@@ -3595,19 +3851,30 @@ def build_doctor(snapshot):
                        "nextAction": action})
     warning_data = warnings.export()
     documented = all(s["status"] == "present" for s in sections) and warning_data["total"] == 0
+    # Age is separate from section structure, so it does not change status.
+    record = compare_plan_record(snapshot, current_head)
+    if record["status"] == "recorded" and current_head is None:
+        warnings.add("git_unavailable", "계획 기록을 현재 Git HEAD와 비교하지 못했습니다.")
+    age = plan_age_warning(record)
+    if age:
+        warnings.add("plan_outdated", age)
     return {"schemaVersion": 1, "scope": "handoff", "grantsAuthority": False, "notice": HANDOFF_NOTICE,
             "sourceScope": snapshot["sourceScope"],
             "snapshotId": snapshot["snapshotId"], "collectedAt": snapshot["collectionFinishedAt"],
             "status": "documented" if documented else "needs_attention",
-            "sections": checks, "warnings": warning_data}
+            "planRecord": record, "sections": checks, "warnings": warnings.export()}
 
 
 def render_doctor(report, json_output):
     if json_output:
         return json.dumps(report, ensure_ascii=True, indent=2) + "\n"
     lines = ["인수인계 문서 진단 · " + report["status"],
-             "범위: MASTER_PLAN.md 필수 섹션 기재·구조. 로그·설치·훅·최신성·실제 검증 성공은 검사하지 않습니다.",
+             "범위: MASTER_PLAN.md 필수 섹션 기재·구조. 로그·설치·훅·실제 검증 성공은 검사하지 않습니다. "
+             "계획 기록이 있으면 현재 Git HEAD와 비교합니다.",
              report["notice"], "snapshotId: " + report["snapshotId"]]
+    age = plan_age_warning(report["planRecord"])
+    if age:
+        lines.insert(1, "주의: " + age)
     for section in report["sections"]:
         lines.extend(["", "{}: {} (제목 {}, 본문 블록 {})".format(
                           section["heading"], section["status"], section["headingCount"], section["blockCount"]),
@@ -3626,6 +3893,10 @@ def build_handoff(snapshot, git_snapshot, options):
     warnings.add("unknown_timestamp", "수집된 기록의 시간대/시각 미확인", unknown)
     if git_snapshot["status"] == "unavailable":
         warnings.add("git_unavailable", "Git 조회 불가")
+    plan_record = compare_plan_record(snapshot, git_snapshot.get("head"))
+    age = plan_age_warning(plan_record)
+    if age:
+        warnings.add("plan_outdated", age)
     if options.get("query") is not None:
         hits = search_units(build_search_units(snapshot), search_terms(options["query"]), "logs")
         entries = [hit["unit"]["entry"] for hit in hits]
@@ -3644,7 +3915,7 @@ def build_handoff(snapshot, git_snapshot, options):
             "mandatory": sections,
             "git": {"status": git_snapshot["status"], "observedAt": git_snapshot["observedAt"],
                     "branch": git_snapshot.get("branch"), "head": git_snapshot.get("head"),
-                    "planRecord": compare_plan_record(snapshot, git_snapshot.get("head")),
+                    "planRecord": plan_record,
                     "changeCount": len(git_snapshot.get("changes", [])) if git_snapshot["status"] == "available" else None},
             "records": records,
             "selection": {"available": len(entries), "selected": len(records),
@@ -3707,6 +3978,9 @@ def render_handoff(model, format_name):
              "필수 섹션 기재: " + ("기재됨" if packet["status"] == "complete" else "누락/구조 모호") + "\n",
              "snapshotId: " + packet["snapshotId"] + "\n", "수집 시각: " + packet["collectedAt"] + "\n",
              "원문은 표시 이스케이프를 적용합니다. CRLF는 LF로 표시되며 원래 값은 JSON에서 확인하세요.\n"]
+    age = plan_age_warning(packet["git"]["planRecord"])
+    if age:
+        parts.insert(1, "주의: " + age + "\n")
     for section in packet["mandatory"]:
         parts.append("\n## " + HANDOFF_NAMES[section["key"]][1] + " · 문서 기재\n")
         if section["status"] != "present":
@@ -3787,17 +4061,138 @@ def run_context_command():
     action = os.environ["CTX_READER_ACTION"]
     plan_only = action == "doctor" or (action == "handoff" and options["limit"] == 0 and options["query"] is None)
     snapshot = collect_snapshot(root, context, config, plan_only=plan_only,
-                                include_plan_record=action == "handoff")
+                                include_plan_record=action != "search")
     if action == "search":
         hits = search_units(build_search_units(snapshot), options["terms"], options["scope"])
         output = render_search_output(snapshot, hits, options)
     elif action == "doctor":
-        output = render_doctor(build_doctor(snapshot), options["json"])
+        head = None
+        # Without a plan record there is nothing to compare, so Git stays unused.
+        if snapshot["planRecord"]["status"] == "recorded":
+            query = _view_git_query(root)
+            try:
+                head = _view_git_head(query)
+                measure_plan_age(snapshot, query, head)
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                head = None
+        output = render_doctor(build_doctor(snapshot, head), options["json"])
     else:
         git_snapshot = collect_git_snapshot(root, snapshot["excludedPaths"], [])
+        measure_plan_age(snapshot, _view_git_query(root), git_snapshot["head"])
         packet = build_handoff(snapshot, git_snapshot, options)
         _, output = fit_handoff(packet, "json" if options["json"] else "markdown", options["max_chars"])
     emit_stdout(output)
+
+
+SESSION_PLAN_CHARS = 6000
+SESSION_RULES_CHARS = 3000
+
+
+def session_text(value):
+    # Escape terminal controls but keep backslashes readable for the agent.
+    return "\\".join(safe_output_text(part) for part in value.split("\\"))
+
+
+def fit_session_lines(text, limit, location):
+    if len(text) <= limit:
+        return text
+    lines, kept, used = text.split("\n"), [], 0
+    for line in lines:
+        used += len(line) + 1
+        if used > limit:
+            break
+        kept.append(line)
+    omitted = len(lines) - len(kept)
+    return "\n".join(kept or [lines[0][:limit]]) + "\n[{} lines omitted or shortened; read {}]".format(omitted, location)
+
+
+def session_plan_age(snapshot, root):
+    query = _view_git_query(root)
+    try:
+        head = _view_git_head(query)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+    measure_plan_age(snapshot, query, head)
+    record = compare_plan_record(snapshot, head)
+    if record["headComparison"] != "different":
+        return None
+    ahead, behind = record["commitsAhead"], record["commitsBehind"]
+    if ahead is None:
+        return "The commit where the plan was recorded is not available in this checkout; the plan may be out of date."
+    if ahead == 0:
+        return "The plan was recorded at a later commit than this checkout."
+    commits = "{} commit{}".format(ahead, "" if ahead == 1 else "s")
+    if behind:
+        return ("The plan was recorded on a different line of history; {} here {} not in it."
+                .format(commits, "is" if ahead == 1 else "are"))
+    return commits + " since the plan was recorded; it may be out of date."
+
+
+def build_session_text(root, context, config, command, rules_state, rules_path):
+    snapshot = collect_snapshot(root, context, config, plan_only=True, include_plan_record=True)
+    plan = next(doc for doc in snapshot["documents"] if doc["key"] == "plan")
+    shared = _view_context_root(root) != os.path.realpath(root)
+    location = plan["path"]
+    location = os.path.join(context, location) if shared else snapshot["project"]["contextPath"] + "/" + location
+    bodies, missing, unclear = {}, [], []
+    for section in extract_handoff_sections(plan, snapshot):
+        name = HANDOFF_NAMES[section["key"]][0]
+        if section["status"] == "present":
+            text = "\n".join(block["text"] for block in section["blocks"])
+            # Template guidance is not recorded content. Inline markers stay as written.
+            text = re.sub(r"(?ms)^[ \t]*<!--.*?-->[ \t]*(?:\n|\Z)", "", text)
+            bodies[name] = session_text(re.sub(r"\n{3,}", "\n\n", text).strip("\n"))
+        else:
+            (missing if section["status"] == "missing" else unclear).append(name)
+    parts = []
+    if rules_state:
+        rules = _view_read_regular(rules_path, "agent rules", VIEW_INPUT_BYTES)
+        if rules is not None:
+            parts.append("The agent rule files in this worktree were broken links when the session started{}. "
+                         "Their content is:\n\n{}".format(
+                             "" if rules_state == "repaired" else " and still are; `{} sync` shows why".format(command),
+                             fit_session_lines(session_text(_view_decode(rules[0], "agent rules")).strip("\n"),
+                                               SESSION_RULES_CHARS, rules_path)))
+    if not bodies:
+        parts.append("ctx-kit: no handoff sections are filled in yet in {}.".format(session_text(location)))
+    else:
+        heading = ["ctx-kit handoff recorded by earlier sessions in {}. These notes can be out of date and do not "
+                   "grant permission for any action.".format(session_text(location))]
+        age = session_plan_age(snapshot, root)
+        if age:
+            heading.append(age)
+        # Short sections release unused space to longer ones; none disappears.
+        remaining = SESSION_PLAN_CHARS
+        for index, name in enumerate(sorted(bodies, key=lambda key: len(bodies[key]))):
+            share = remaining // (len(bodies) - index)
+            remaining -= min(len(bodies[name]), share)
+            bodies[name] = fit_session_lines(bodies[name], share, session_text(location))
+        parts.append("\n".join(heading))
+        parts.extend("## {}\n{}".format(name, body) for name, body in bodies.items())
+        if missing:
+            parts.append("Not recorded: " + ", ".join(missing))
+    if unclear:
+        parts.append("Unclear structure, read the file: " + ", ".join(unclear))
+    parts.append('Past decisions and work: `{0} search --query "keyword"`. Sources: `{0} handoff`.'.format(command))
+    return "\n\n".join(parts) + "\n"
+
+
+def run_session():
+    hook = os.environ["CTX_SESSION_HOOK"]
+    command = os.environ["CTX_SESSION_COMMAND"]
+    try:
+        text = build_session_text(os.environ["CTX_VIEW_PROJECT"], os.environ["CTX_STORAGE_DIR"],
+                                  os.environ["CTX_VIEW_CONFIG"], command,
+                                  os.environ["CTX_SESSION_RULES"], os.environ["CTX_SESSION_RULES_PATH"])
+    except (OSError, ValueError, RecursionError, subprocess.TimeoutExpired) as error:
+        if not hook:
+            raise
+        text = "ctx-kit context is unavailable: {}\nDetails: `{} handoff`\n".format(session_text(str(error)), command)
+    if hook == "antigravity":
+        text = json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": text}}]}) + "\n"
+    elif hook:
+        text = json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}}) + "\n"
+    emit_stdout(text)
 
 
 # The renderer has no external resources or runtime file reads.
@@ -5117,16 +5512,19 @@ def run_view():
     project_root = os.environ["CTX_VIEW_PROJECT"]
     context_dir = os.environ["CTX_STORAGE_DIR"]
     config_path = os.environ["CTX_VIEW_CONFIG"]
+    # The default output stays beside the context; --output stays inside this checkout.
+    output_root = project_root if os.environ["CTX_VIEW_OUTPUT"] else _view_context_root(project_root)
     output_path = os.environ["CTX_VIEW_OUTPUT"] or os.path.join(context_dir, "generated", "view.html")
     if not os.path.isabs(output_path):
         output_path = os.path.join(project_root, output_path)
     output_path = os.path.abspath(output_path)
-    validate_view_output(output_path, project_root, [config_path, os.environ["CTX_VIEW_SCRIPT"]])
+    validate_view_output(output_path, output_root, [config_path, os.environ["CTX_VIEW_SCRIPT"]])
     initial_output = _view_existing_output(output_path)
     initial_realpath = os.path.realpath(output_path)
-    initial_parents = _view_parent_signature(output_path, project_root)
+    initial_parents = _view_parent_signature(output_path, output_root)
     snapshot = collect_snapshot(project_root, context_dir, config_path, output_path, include_plan_record=True)
     git_snapshot = collect_git_snapshot(project_root, snapshot["excludedPaths"], snapshot["commitRefs"])
+    measure_plan_age(snapshot, _view_git_query(project_root), git_snapshot["head"])
     generated_at = _view_now()
     model = build_view_model(snapshot, git_snapshot, generated_at)
     handoff = build_handoff(snapshot, git_snapshot, {"query": None, "limit": 5})
@@ -5136,13 +5534,13 @@ def run_view():
     except HandoffBudgetError as error:
         model["handoff"] = {"status": "budget_exceeded", "text": "", "error": str(error), "maxChars": 12000}
     html_text = render_view_html(model)
-    validate_view_output(output_path, project_root, snapshot["protectedInputs"])
-    current_parents = _view_parent_signature(output_path, project_root)
+    validate_view_output(output_path, output_root, snapshot["protectedInputs"])
+    current_parents = _view_parent_signature(output_path, output_root)
     if (os.path.realpath(output_path) != initial_realpath
             or _view_existing_output(output_path) != initial_output
             or any(parent not in current_parents for parent in initial_parents)):
         raise ValueError("Viewer output changed during generation; preserving it: " + output_path)
-    write_view_html(output_path, html_text, project_root, snapshot["protectedInputs"])
+    write_view_html(output_path, html_text, output_root, snapshot["protectedInputs"])
     print("Generated context snapshot: {}".format(output_path))
     print("Snapshot only: regenerate to refresh. Full logs are included; review before sharing.")
     if os.environ["CTX_VIEW_OPEN"] == "1":
@@ -5159,13 +5557,313 @@ if os.environ["CTX_READER_ACTION"] == "view":
     run_view()
 else:
     try:
-        if os.environ["CTX_READER_ACTION"] == "record-plan":
+        if os.environ["CTX_READER_ACTION"] == "session":
+            run_session()
+        elif os.environ["CTX_READER_ACTION"] == "record-plan":
             record_plan(os.environ["CTX_VIEW_PROJECT"], os.environ["CTX_STORAGE_DIR"], os.environ["CTX_VIEW_CONFIG"])
         else:
             run_context_command()
     except (OSError, ValueError, RecursionError, subprocess.TimeoutExpired) as error:
         print("Error: " + safe_output_text(str(error)), file=sys.stderr)
         sys.exit(1)
+PYEOF
+}
+
+# ── session ────────────────────────────────────────────
+cmd_session() {
+  case "${1:-status}" in
+    start) cmd_session_start "${@:2}" ;;
+    install|uninstall|status) _manage_session_hooks "${1:-status}" "${@:2}" ;;
+    --help|-h) _session_usage ;;
+    *) _session_usage >&2; return 1 ;;
+  esac
+}
+
+_session_usage() {
+  echo "Usage: bash ctx.sh session [install|uninstall|status] [claude] [codex] [antigravity]"
+  echo "       bash ctx.sh session start [--hook [antigravity]]"
+  echo "Give agents a compact handoff when a session starts."
+  echo "Claude and Codex also receive it after resume, clear and compaction."
+  echo "  install    Add a SessionStart hook to .claude/settings.json, .codex/hooks.json"
+  echo "             and .agents/hooks.json (Antigravity)"
+  echo "             Default: those agents enabled in ctx.config.json"
+  echo "  start      Print the handoff; --hook reads and writes agent hook JSON"
+}
+
+cmd_session_start() {
+  local output="" hook=default
+  local message="ctx-kit context is unavailable. Run its status command in the project root for details."
+  case "$#:$*" in
+    0:) _session_context ""; return ;;
+    1:--hook) ;;
+    "2:--hook antigravity") hook=antigravity ;;
+    1:--help|1:-h) _session_usage; return 0 ;;
+    *) _session_usage >&2; return 1 ;;
+  esac
+  # A problem here must never stop an agent session, so report it as context.
+  _use_session_checkout || true
+  if [ -f "$CONFIG" ] && ! output=$(_session_context "$hook"); then
+    if [ "$hook" = antigravity ]; then
+      output='{"injectSteps": [{"systemMessage": {"systemMessage": "'"$message"'"}}]}'
+    else
+      output='{"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "'"$message"'"}}'
+    fi
+  fi
+  # Antigravity treats empty output as invalid JSON.
+  if [ -z "$output" ] && [ "$hook" = antigravity ]; then
+    output='{}'
+  fi
+  [ -z "$output" ] || printf '%s\n' "$output"
+}
+
+# Some apps run worktree session hooks in the main checkout and pass the session
+# directory on stdin. Follow it only to another checkout of the same repository.
+_use_session_checkout() {
+  local script="${SCRIPT_PATH#$PROJECT_ROOT/}" checkout
+  checkout=$(ctx_python -c '
+import json, os, subprocess, sys
+
+project, script = sys.argv[1:]
+sys.stdout.reconfigure(newline="\n")
+
+def git(directory, option):
+    result = subprocess.run(["git", "-C", directory, "rev-parse", option],
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5)
+    if result.returncode:
+        raise ValueError("not a Git checkout")
+    return os.path.realpath(os.path.join(directory, os.fsdecode(result.stdout).rstrip("\r\n")))
+
+try:
+    event = json.loads(sys.stdin.buffer.read(1 << 20))
+    cwd = event.get("cwd") if isinstance(event, dict) else None
+    if isinstance(cwd, str) and os.path.isdir(cwd):
+        own, current = git(project, "--show-toplevel"), git(cwd, "--show-toplevel")
+        if own != current and git(project, "--git-common-dir") == git(cwd, "--git-common-dir"):
+            target = os.path.normpath(os.path.join(current, os.path.relpath(os.path.realpath(project), own)))
+            if all(os.path.isfile(os.path.join(target, name)) for name in ("ctx.config.json", script)):
+                print(target.replace(os.sep, "/"))
+except (OSError, ValueError, RecursionError, subprocess.TimeoutExpired):
+    pass
+' "$(py_path "$PROJECT_ROOT")" "$script") || return $?
+  [ -n "$checkout" ] || return 0
+  PROJECT_ROOT="$checkout"
+  CONFIG="$checkout/ctx.config.json"
+  SCRIPT_PATH="$checkout/$script"
+}
+
+_session_context() {
+  local hook="$1" rules="" agents source name path enabled
+  resolve_view_context >&2 || return $?
+  # Teammates and fresh clones may have the hook without any local context.
+  if [ -n "$hook" ] && [ ! -d "$CONTEXT_DIR" ]; then
+    return 0
+  fi
+  source=$(get_source) || return $?
+  if [ "$CONTEXT_STATE" = shared ]; then
+    agents=$(get_agents) || return $?
+    while IFS="|" read -r name path enabled; do
+      if [ "$enabled" = True ] && [ -L "$PROJECT_ROOT/$path" ] && [ ! -e "$PROJECT_ROOT/$path" ]; then
+        rules=blocked
+      fi
+    done <<< "$agents"
+    if [ -n "$rules" ] && _link_shared_context >&2; then
+      rules=repaired
+    fi
+  fi
+  CTX_VIEW_PROJECT="$(py_path "$PROJECT_ROOT")" CTX_VIEW_CONFIG="$(py_path "$CONFIG")" \
+    CTX_VIEW_SCRIPT="$(py_path "$SCRIPT_PATH")" CTX_READER_ACTION=session CTX_SESSION_HOOK="$hook" \
+    CTX_SESSION_COMMAND="bash ${SCRIPT_PATH#$PROJECT_ROOT/}" CTX_SESSION_RULES="$rules" \
+    CTX_SESSION_RULES_PATH="$(py_path "$CONTEXT_ROOT/$source")" context_reader_python
+}
+
+_manage_session_hooks() {
+  require_config
+  ctx_python - "$(py_path "$PROJECT_ROOT")" "$(py_path "$CONFIG")" "${SCRIPT_PATH#$PROJECT_ROOT/}" "$@" <<'PYEOF'
+import json
+import os
+import re
+import shlex
+import stat
+import subprocess
+import sys
+import tempfile
+
+project, config_path, script, mode = sys.argv[1:5]
+requested = [name.lower() for name in sys.argv[5:]]
+FILES = {"claude": ".claude/settings.json", "codex": ".codex/hooks.json", "antigravity": ".agents/hooks.json"}
+NAMED_HOOK = "ctx-kit"
+OWN_COMMAND = re.compile(r"ctx\.sh\S* session start --hook")
+sys.stdout.reconfigure(newline="\n")
+
+
+def hook_command(agent):
+    result = subprocess.run(["git", "-C", project, "rev-parse", "--show-prefix"],
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    prefix = os.fsdecode(result.stdout).rstrip("\r\n") if not result.returncode else ""
+    path = '"$r"/' + shlex.quote(prefix + script)
+    # Sessions can start in a subdirectory. Checkouts without ctx-kit stay silent.
+    root = "r=$(git rev-parse --show-toplevel 2>/dev/null) || r="
+    if agent == "antigravity":
+        return (root + ".; if [ -f " + path + " ]; then bash " + path
+                + " session start --hook antigravity; else echo '{}'; fi")
+    return root + "${CLAUDE_PROJECT_DIR:-.}; [ ! -f " + path + " ] || bash " + path + " session start --hook"
+
+
+def handler(agent):
+    value = {"type": "command", "command": hook_command(agent), "timeout": 20}
+    if agent == "codex":
+        # Non-English plans exceed the 2500-token default sooner.
+        value["additionalContextLimit"] = 5000
+    return value
+
+
+def entry(agent):
+    if agent == "antigravity":
+        return {"SessionStart": [handler(agent)]}
+    return {"matcher": "startup|resume|clear|compact", "hooks": [handler(agent)]}
+
+
+def load(agent):
+    path = os.path.join(project, *FILES[agent].split("/"))
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return path, None, {}
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError(FILES[agent] + " is not a regular file; edit its target yourself")
+    try:
+        with open(path, encoding="utf-8") as stream:
+            data = json.load(stream)
+    except (ValueError, RecursionError) as error:
+        raise ValueError("{} is not valid JSON: {}".format(FILES[agent], error)) from error
+    if agent == "antigravity":
+        if not isinstance(data, dict):
+            raise ValueError(FILES[agent] + " has an unexpected hooks structure; leaving it unchanged")
+        if NAMED_HOOK in data and not own_entries(agent, data):
+            raise ValueError('{} already has an unrelated "{}" hook; rename it first'.format(FILES[agent], NAMED_HOOK))
+        return path, stat.S_IMODE(info.st_mode), data
+    hooks = data.get("hooks", {}) if isinstance(data, dict) else None
+    groups = hooks.get("SessionStart", []) if isinstance(hooks, dict) else None
+    if not isinstance(groups, list) or any(
+            not isinstance(item, dict) or not isinstance(item.get("hooks", []), list) for item in groups):
+        raise ValueError(FILES[agent] + " has an unexpected hooks structure; leaving it unchanged")
+    return path, stat.S_IMODE(info.st_mode), data
+
+
+def is_own(item):
+    return isinstance(item, dict) and isinstance(item.get("command"), str) and bool(OWN_COMMAND.search(item["command"]))
+
+
+def own_entries(agent, data):
+    if agent == "antigravity":
+        named = data.get(NAMED_HOOK)
+        handlers = named.get("SessionStart") if isinstance(named, dict) else None
+        return [named] if isinstance(handlers, list) and any(map(is_own, handlers)) else []
+    return [item for item in data.get("hooks", {}).get("SessionStart", []) if any(map(is_own, item.get("hooks", [])))]
+
+
+def without_own(agent, data):
+    data = json.loads(json.dumps(data))
+    if not own_entries(agent, data):
+        return data
+    if agent == "antigravity":
+        del data[NAMED_HOOK]
+        return data
+    groups = []
+    for item in data["hooks"]["SessionStart"]:
+        kept = [entry for entry in item.get("hooks", []) if not is_own(entry)]
+        if kept or not item.get("hooks"):
+            groups.append(dict(item, hooks=kept) if "hooks" in item else item)
+    data["hooks"]["SessionStart"] = groups
+    if not groups:
+        del data["hooks"]["SessionStart"]
+    if not data["hooks"]:
+        del data["hooks"]
+    return data
+
+
+def with_own(agent, data):
+    data = without_own(agent, data)
+    if agent == "antigravity":
+        data[NAMED_HOOK] = entry(agent)
+    else:
+        data.setdefault("hooks", {}).setdefault("SessionStart", []).append(entry(agent))
+    return data
+
+
+def hook_state(agent, current):
+    if not current:
+        return "Not installed"
+    if current == [entry(agent)]:
+        return "Installed"
+    if agent == "antigravity" and current[0].get("enabled") is False:
+        return "Installed, disabled (run session install to enable)"
+    return "Installed, outdated (run session install)"
+
+
+def write(path, file_mode, data):
+    directory = os.path.dirname(path)
+    os.makedirs(directory, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(prefix=".ctx-write-", dir=directory)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as stream:
+            json.dump(data, stream, ensure_ascii=False, indent=2)
+            stream.write("\n")
+            stream.flush()
+            os.chmod(temporary, 0o644 if file_mode is None else file_mode)
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        os.unlink(temporary)
+        raise
+
+
+try:
+    unknown = [name for name in requested if name not in FILES]
+    if "cursor" in unknown:
+        raise ValueError("Cursor loads the Claude hook from .claude/settings.json; use: session install claude")
+    if unknown:
+        raise ValueError("Unsupported agent: {}. Choose claude, codex or antigravity.".format(", ".join(unknown)))
+    agents = [name for name in FILES if name in requested]
+    if not agents:
+        agents = list(FILES)
+        if mode == "install":
+            with open(config_path, encoding="utf-8") as stream:
+                enabled = {str(row["name"]).lower() for row in json.load(stream)["agent_rules"]
+                           if str(row["enabled"]).lower() == "true"}
+            agents = [name for name in FILES if name in enabled]
+            if not agents:
+                raise ValueError("No supported agent is enabled; name one, for example: session install claude")
+    # Read and validate every file before changing any of them.
+    loaded = [(agent,) + load(agent) for agent in agents]
+    for agent, path, file_mode, data in loaded:
+        current = own_entries(agent, data)
+        if mode == "status":
+            print("  {}: {} ({})".format(agent, hook_state(agent, current), FILES[agent]))
+        elif mode == "install":
+            if current == [entry(agent)]:
+                print("  {}: already installed ({})".format(agent, FILES[agent]))
+                continue
+            write(path, file_mode, with_own(agent, data))
+            print("  {}: installed ({})".format(agent, FILES[agent]))
+        elif current:
+            data = without_own(agent, data)
+            if data:
+                write(path, file_mode, data)
+            else:
+                os.unlink(path)
+            print("  {}: removed ({})".format(agent, FILES[agent]))
+        else:
+            print("  {}: not installed".format(agent))
+    if mode == "install":
+        print("Start a new session to use it. Commit these files to cover new worktrees.")
+        if "codex" in agents:
+            print("Codex skips new or changed hooks until you trust them with /hooks.")
+        if "antigravity" in agents:
+            print("The Antigravity app runs project hooks only after you trust the folder.")
+except (OSError, ValueError, KeyError, TypeError) as error:
+    print("Error: {}".format(error), file=sys.stderr)
+    sys.exit(1)
 PYEOF
 }
 
@@ -5192,6 +5890,7 @@ case "${1:-help}" in
   backfill) cmd_backfill "${@:2}" ;;
   archive)  cmd_archive "${@:2}" ;;
   hook)     cmd_hook "${@:2}" ;;
+  session)  cmd_session "${@:2}" ;;
   _hook_run_pre_commit) _hook_run_pre_commit ;;
   _hook_run_post_commit) _hook_run_post_commit "${2:-}" ;;
   version) cmd_version ;;
